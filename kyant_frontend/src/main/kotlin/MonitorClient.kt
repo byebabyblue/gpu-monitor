@@ -76,6 +76,7 @@ internal data class MonitorTask(
     val command: String,
     val elapsed: String,
     val note: String,
+    val startedAt: String = "",
 )
 
 internal data class MonitorServer(
@@ -137,6 +138,7 @@ internal data class NetworkProbe(
     val httpsMs: Double?,
     val httpsStatus: String,
     val httpCode: Int,
+    val url: String = "",
 )
 
 internal data class PollSettings(
@@ -354,6 +356,21 @@ internal object MonitorClient {
         response.objectValue("server").stringValue("name", draft.name.trim())
     }
 
+    fun serverConfigFile(port: Int): Result<java.io.File> = runCatching {
+        val config = request(port, "GET", "/api/config").asJsonObject
+        require(!config.booleanValue("demo")) { "演示模式不支持导出真实配置" }
+        val path = config.stringValue("config_path")
+        require(path.isNotBlank()) { "后台版本不支持导出，请更新 Xerver" }
+        val file = java.io.File(path)
+        require(file.isAbsolute && !path.replace('\\', '/').startsWith("//")) { "只支持读取本机的配置文件" }
+        file
+    }
+
+    fun importServers(port: Int, servers: JsonObject): Result<Pair<Int, Int>> = runCatching {
+        val response = request(port, "POST", "/api/servers/import", servers).asJsonObject
+        response.intValue("added") to response.intValue("skipped")
+    }
+
     fun removeServer(port: Int, serverName: String): Result<Unit> = runCatching {
         val encoded = URLEncoder.encode(serverName, StandardCharsets.UTF_8)
             .replace("+", "%20")
@@ -451,7 +468,7 @@ internal object MonitorClient {
                     probe.stringValue("label"), probe.stringValue("host"),
                     probe.value("ping_ms")?.asDouble, probe.stringValue("ping_status"),
                     probe.value("https_ms")?.asDouble, probe.stringValue("https_status"),
-                    probe.intValue("http_code"),
+                    probe.intValue("http_code"), probe.stringValue("url"),
                 )
             },
             networkCheckedAt = obj.doubleValue("network_checked_at"),
@@ -469,6 +486,7 @@ internal object MonitorClient {
         state = obj.stringValue("state"),
         command = obj.stringValue("command"),
         elapsed = obj.stringValue("time"),
+        startedAt = obj.stringValue("started_at"),
         note = obj.stringValue("note"),
     )
 

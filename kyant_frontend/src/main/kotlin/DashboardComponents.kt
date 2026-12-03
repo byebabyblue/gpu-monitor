@@ -1,6 +1,9 @@
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.TooltipArea
+import androidx.compose.foundation.TooltipPlacement
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,15 +28,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Icon
 import androidx.compose.material.Text
+import androidx.compose.material.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -42,6 +54,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -68,6 +81,10 @@ import java.io.File
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 internal val V2Background = Color(0xFF070C17)
 internal val V2Accent
@@ -734,6 +751,7 @@ internal fun V2ServerSidebar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 internal fun V2GpuLineChart(
     backdrop: Backdrop,
@@ -744,16 +762,24 @@ internal fun V2GpuLineChart(
     windowEndSeconds: Double = remember(history) { System.currentTimeMillis() / 1000.0 },
 ) {
     val windowStartSeconds = windowEndSeconds - rangeMinutes.coerceAtLeast(1) * 60.0
-    val visible = history.map { series ->
+    val visible = remember(history, memory, rangeMinutes, windowEndSeconds) { history.take(8).map { series ->
         series.copy(
             points = series.points.mapNotNull { point ->
                 if (memory) point.memoryPercent?.let { point.copy(value = it) } else point
             }.filter { point ->
                 point.timestampSeconds.isFinite() && point.value.isFinite() && point.timestampSeconds in windowStartSeconds..windowEndSeconds
-            },
+            }.sortedBy { it.timestampSeconds }.distinctBy { it.timestampSeconds },
         )
+    } }
+    var pointer by remember(rangeMinutes, memory) { mutableStateOf<Offset?>(null) }
+    var plotSize by remember { mutableStateOf(IntSize.Zero) }
+    val density = LocalDensity.current.density
+    val cursor = pointer?.let {
+        gpuChartCursor(it.x, it.y, plotSize.width.toFloat(), plotSize.height.toFloat(), density, windowEndSeconds, rangeMinutes)
     }
-    val rangeLabel = gpuHistoryRangeLabel(rangeMinutes)
+    val cursorValues = cursor?.let { c -> visible.map { series -> gpuChartValueAt(series.points, c.timestampSeconds) } }.orEmpty()
+    val ink = V2Muted
+    val tooltipColor = if (LocalV2DarkText.current) Color(0xFFF6F8FE) else Color(0xFF162234)
     val lineColors = if (LocalV2DarkText.current) listOf(Color(0xFF0867D1), Color(0xFF087947), Color(0xFF84520A), Color(0xFFB82642), Color(0xFF7839B3), Color(0xFF006875), Color(0xFFAA5915), Color(0xFF59761A)) else chartColors
     V2GlassSurface(backdrop, modifier, RoundedCornerShape(22.dp), tintAlpha = 0.20f) {
         Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -773,15 +799,39 @@ internal fun V2GpuLineChart(
                 }
             }
             Box(Modifier.fillMaxWidth().weight(1f)) {
+                TooltipArea(
+                    modifier = Modifier.fillMaxSize().onSizeChanged { plotSize = it }
+                        .onPointerEvent(PointerEventType.Move) { pointer = it.changes.firstOrNull()?.position }
+                        .onPointerEvent(PointerEventType.Enter) { pointer = it.changes.firstOrNull()?.position }
+                        .onPointerEvent(PointerEventType.Exit) { pointer = null },
+                    delayMillis = 0,
+                    tooltipPlacement = TooltipPlacement.CursorPoint(offset = DpOffset(14.dp, 16.dp)),
+                    tooltip = {
+                        if (cursor != null) V2GlassSurface(backdrop, Modifier, RoundedCornerShape(12.dp), tintAlpha = 0.30f, blurRadius = 22.dp, blurLevelOverride = BlurLevelMedium) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("时间：${gpuChartTime(cursor.timestampSeconds)}", color = V2Text, fontSize = 14.sp)
+                                Text("纵坐标：${"%.1f".format(cursor.percent)}%", color = V2Dim, fontSize = 14.sp)
+                                visible.forEachIndexed { i, series ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.size(7.dp).background(lineColors[i]))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("显卡 ${series.index}：${cursorValues.getOrNull(i)?.let { "%.1f%%".format(it) } ?: "该时刻无数据"}",
+                                            color = V2Text, fontSize = 14.sp)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                ) {
                 Canvas(Modifier.fillMaxSize()) {
-                    val left = 8.dp.toPx()
+                    val left = 42.dp.toPx()
                     val top = 8.dp.toPx()
                     val right = size.width - 5.dp.toPx()
                     val bottom = size.height - 8.dp.toPx()
                     for (step in 0..4) {
                         val y = top + (bottom - top) * step / 4f
                         drawLine(
-                            Color.White.copy(alpha = 0.075f),
+                            ink.copy(alpha = 0.16f),
                             Offset(left, y), Offset(right, y), 1.dp.toPx(),
                         )
                     }
@@ -805,6 +855,27 @@ internal fun V2GpuLineChart(
                             )
                         }
                     }
+                    if (cursor != null) {
+                        val x = left + cursor.xFraction * (right - left)
+                        val y = bottom - cursor.yFraction * (bottom - top)
+                        drawLine(ink.copy(alpha = 0.85f), Offset(x, top), Offset(x, bottom), 1.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())))
+                        drawLine(ink.copy(alpha = 0.55f), Offset(left, y), Offset(right, y), 1.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())))
+                        cursorValues.forEachIndexed { i, value ->
+                            if (value != null) {
+                                val dot = Offset(x, bottom - value.toFloat() / 100f * (bottom - top))
+                                drawCircle(tooltipColor, 5.dp.toPx(), dot)
+                                drawCircle(lineColors[i], 3.dp.toPx(), dot)
+                            }
+                        }
+                    }
+                }
+                }
+                Column(Modifier.fillMaxHeight().padding(vertical = 1.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                    Text("100%", color = ink, fontSize = 12.sp)
+                    Text("50%", color = ink, fontSize = 12.sp)
+                    Text("0%", color = ink, fontSize = 12.sp)
                 }
                 if (visible.none { it.points.size >= 2 }) {
                     Text(
@@ -815,14 +886,34 @@ internal fun V2GpuLineChart(
                     )
                 }
             }
-            Row(Modifier.fillMaxWidth()) {
-                Text("${rangeLabel}前", color = V2Muted, fontSize = 13.sp)
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 42.dp, end = 5.dp)) {
+                val tickFontScale = LocalDensity.current.fontScale
+                val ticks = gpuChartTimeTicks(windowEndSeconds, rangeMinutes, maxWidth.value, tickFontScale)
+                val labelWidth = maxOf(48f, 37f * tickFontScale).dp
+                val textWidth = maxWidth
+                Box(Modifier.fillMaxWidth().height((20f * tickFontScale).dp)) {
+                    ticks.forEach { tick ->
+                        val center = textWidth * gpuHistoryWindowFraction(tick.timestampSeconds, windowEndSeconds, rangeMinutes)
+                        Text(tick.label, color = V2Muted, fontSize = 12.sp, maxLines = 1,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.offset(x = (center - labelWidth / 2).coerceIn(0.dp, (textWidth - labelWidth).coerceAtLeast(0.dp)))
+                                .width(labelWidth))
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(start = 42.dp, end = 5.dp)) {
+                Text(gpuChartTime(windowStartSeconds).substringBefore(' '), color = V2Muted, fontSize = 12.sp)
                 Spacer(Modifier.weight(1f))
-                Text("现在", color = V2Muted, fontSize = 13.sp)
+                Text(gpuChartTime(windowEndSeconds).substringBefore(' '), color = V2Muted, fontSize = 12.sp)
             }
         }
     }
 }
+
+internal fun gpuChartTime(timestampSeconds: Double): String = runCatching {
+    DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault())
+        .format(Instant.ofEpochMilli((timestampSeconds * 1000).roundToLong()))
+}.getOrDefault("时间未知")
 
 internal fun gpuHistoryRangeLabel(rangeMinutes: Int): String = when (rangeMinutes) {
     15 -> "15分钟"

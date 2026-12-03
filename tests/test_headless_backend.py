@@ -56,9 +56,17 @@ with tempfile.TemporaryDirectory() as directory:
             try:
                 for _ in range(80):
                     try:
-                        request('/api/config'); break
+                        current = request('/api/config'); break
                     except OSError: time.sleep(.1)
                 else: self.fail('Core API failed to start')
+                self.assertEqual(str(config.absolute()), current["config_path"])
+                self.assertFalse(current["demo"])
+                imported = request('/api/servers/import', {"servers":[dict(name="导入测试", host="127.0.0.1",port=2,user="fixture")]})
+                self.assertEqual(1, imported["added"])
+                self.assertIn("导入测试", request('/api/servers'))
+                repeated = request('/api/servers/import', {"servers":[dict(name="副本",host="127.0.0.1",port=2,user="fixture")]})
+                self.assertEqual(1,repeated["skipped"])
+                self.assertTrue(request('/api/servers/'+urllib.parse.quote("导入测试"), {}, 'DELETE')["ok"])
                 saved = request('/api/settings', {'settings': {'network_interval_hours': 168}, 'ui': {'font_scale': 1.35}})
                 self.assertTrue(saved['ok'])
                 self.assertEqual(168, json.loads(config.read_text(encoding='utf-8'))['settings']['network_interval_hours'])

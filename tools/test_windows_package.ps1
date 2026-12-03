@@ -84,6 +84,9 @@ try {
         Start-Sleep -Milliseconds 300
     }
     if (-not $ready) { throw "Packaged startup did not become ready. $lastFailure Logs: $runDirectory" }
+    if ($response.demo -or [IO.Path]::GetFullPath($response.config_path) -ne [IO.Path]::GetFullPath($config)) {
+        throw 'Configuration export does not point to the active isolated profile'
+    }
     # Exercise a normal Settings save that carries an unchanged autostart
     # preference, as the frontend does. It must not register this test copy.
     $settingsPayload = @{ ui = @{ autostart = [bool]$AutostartEnabled; font_scale = 1.82 } } | ConvertTo-Json -Depth 3

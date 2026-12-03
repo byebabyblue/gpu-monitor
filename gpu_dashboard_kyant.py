@@ -33,6 +33,7 @@ Config (config.json):
 
 from backend_diagnostics import install_backend_diagnostics, logger as backend_logger
 from windows_autostart import update_autostart
+from server_transfer import prepare_server_import
 from gpu_history import append_sample, history_points, RANGE_BUCKET_SECONDS
 from network_probe import probe_command, parse_probe, NETWORK_PROBES
 
@@ -614,7 +615,7 @@ BEGIN {
     )
 
     _PS_CMD = (
-        "ps -eo user=,pid=,pcpu=,pmem=,etime=,state=,args= "
+        "LC_ALL=C ps -ww -eo user=,pid=,pcpu=,pmem=,etime=,lstart=,state=,args= "
         "--sort=-pcpu 2>/dev/null | head -n 80"
     )
 
@@ -893,10 +894,15 @@ BEGIN {
         running = []
         queued = []
         for line in raw.splitlines():
-            p = line.split(None, 6)
-            if len(p) < 7:
+            p = line.split(None, 11)
+            if len(p) < 12:
                 continue
-            user, pid, cpu, mem, etime, state, cmd = p
+            user, pid, cpu, mem, etime = p[:5]
+            state, cmd = p[10:]
+            try:
+                started_at = datetime.strptime(" ".join(p[5:10]), "%a %b %d %H:%M:%S %Y").strftime("%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                started_at = ""
             if user in {"daemon", "nobody", "systemd-network", "systemd-resolve"}:
                 continue
             if cmd.startswith(("ps ", "head ", "/bin/sh -c", "bash -c")):
@@ -907,6 +913,7 @@ BEGIN {
                 "cpu": _safe_float(cpu),
                 "mem": _safe_float(mem),
                 "etime": etime,
+                "started_at": started_at,
                 "cmd": cmd,
                 "gpu": "●" if pid in self._gpu_pids else "—",
                 "state": state,
@@ -2392,6 +2399,8 @@ class MonitorState:
                 "has_password": bool(server.get("password")),
             })
         return {
+            "config_path": str(Path(self._cfg_path).absolute()) if not self._demo else "",
+            "demo": self._demo,
             "settings": {
                 "gpu_active_interval": RefreshSettings.gpu_active_interval,
                 "gpu_idle_interval": RefreshSettings.gpu_idle_interval,
@@ -2458,6 +2467,8 @@ class MonitorState:
                 result.update(self._api_update_settings(payload))
             elif action == "refresh_network":
                 result.update(self._api_refresh_network(payload))
+            elif action == "import_servers":
+                result.update(self._api_import_servers(payload))
             elif action == "add_server":
                 result.update(self._api_add_server(payload))
             elif action == "remove_server":
@@ -2706,6 +2717,18 @@ class MonitorState:
         self._cfg["servers"] = configured
         self._save_config()
 
+        self._attach_server(server_cfg)
+        return {
+            "ok": True,
+            "server": {
+                "name": name, "host": host, "port": port, "user": user,
+                "disk_path": server_cfg["disk_path"],
+            },
+        }
+
+
+    def _attach_server(self, server_cfg):
+        name = server_cfg["name"]
         info = ServerInfo(name)
         with self._state_lock:
             self._servers[name] = info
@@ -2735,14 +2758,21 @@ class MonitorState:
         self._threads[name] = thread
         thread.start()
         self._overview_signature = None
-        return {
-            "ok": True,
-            "server": {
-                "name": name, "host": host, "port": port, "user": user,
-                "disk_path": server_cfg["disk_path"],
-            },
-        }
 
+    def _api_import_servers(self, payload):
+        original = self._cfg.get("servers", [])
+        added, skipped = prepare_server_import(original, payload)
+        if added:
+            self._cfg["servers"] = original + added
+            try:
+                if not self._save_config():
+                    raise OSError("无法保存服务器配置，未导入")
+            except Exception:
+                self._cfg["servers"] = original
+                raise
+            for server in added:
+                self._attach_server(server)
+        return {"ok": True, "added": len(added), "skipped": skipped}
 
     def _api_refresh_network(self, payload):
         name = str(payload.get("name", ""))
@@ -2867,6 +2897,8 @@ class MonitorState:
                     self._dispatch_mutation("update_settings", payload)
                 elif path == "/api/network/refresh":
                     self._dispatch_mutation("refresh_network", payload)
+                elif path == "/api/servers/import":
+                    self._dispatch_mutation("import_servers", payload)
                 elif path == "/api/servers":
                     self._dispatch_mutation("add_server", payload)
                 elif path.startswith("/api/host-key-prompts/"):
@@ -2955,6 +2987,7 @@ class MonitorState:
                 "state": str(task.get("state", "") or ""),
                 "command": command,
                 "time": str(task.get("etime", "") or ""),
+                "started_at": str(task.get("started_at", "") or ""),
                 "note": str(self._match_note(command) or ""),
             }
 

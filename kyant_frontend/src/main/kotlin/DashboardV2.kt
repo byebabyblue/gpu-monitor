@@ -8,6 +8,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.HorizontalScrollbar
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -1273,6 +1275,7 @@ internal fun V2NodePage(
                             )
                         }
                         V2TaskTable(
+                            backdrop = backdrop,
                             title = "运行中",
                             tasks = selected.runningCommands,
                             queued = false,
@@ -1281,6 +1284,7 @@ internal fun V2NodePage(
                             },
                         )
                         V2TaskTable(
+                            backdrop = backdrop,
                             title = "排队中",
                             tasks = selected.queuedCommands,
                             queued = true,
@@ -1346,25 +1350,44 @@ private fun V2StorageCard(backdrop: Backdrop, disk: MonitorDisk, modifier: Modif
 }
 
 @Composable
-private fun V2TaskTable(
+internal fun V2TaskTable(
+    backdrop: Backdrop,
     title: String,
     tasks: List<MonitorTask>,
     queued: Boolean,
     onCopy: (MonitorTask) -> Unit,
 ) {
     Text("$title · ${tasks.size}", color = V2Text, fontSize = 16.sp, fontWeight = FontWeight.Normal)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val scale = LocalDensity.current.fontScale
+    val ratio = maxOf(1f, scale / 1.35f)
+    val pidWidth = (90f * ratio).dp
+    val userWidth = (86f * ratio).dp
+    val cpuWidth = (62f * ratio).dp
+    val memoryWidth = (58f * ratio).dp
+    val gpuWidth = (62f * ratio).dp
+    val elapsedWidth = (95f * scale + 10f).dp
+    val startedWidth = (146f * scale + 8f).dp
+    val noteWidth = (150f * ratio).dp
+    val tableWidth = maxOf(maxWidth, pidWidth + userWidth + cpuWidth + memoryWidth + gpuWidth +
+        elapsedWidth + startedWidth + noteWidth + (320f * ratio).dp + 24.dp)
+    val scroll = rememberScrollState()
+    Column {
+    Row(Modifier.fillMaxWidth().horizontalScroll(scroll)) {
+    Column(Modifier.width(tableWidth)) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("进程", color = V2Muted, fontSize = 13.sp, modifier = Modifier.width(58.dp))
-        Text("用户", color = V2Muted, fontSize = 13.sp, modifier = Modifier.width(78.dp))
-        Text("处理器", color = V2Muted, fontSize = 13.sp, modifier = Modifier.width(54.dp))
-        Text("内存", color = V2Muted, fontSize = 13.sp, modifier = Modifier.width(54.dp))
-        Text(if (queued) "状态" else "显卡", color = V2Muted, fontSize = 13.sp, modifier = Modifier.width(62.dp))
-        Text("时长", color = V2Muted, fontSize = 13.sp, modifier = Modifier.width(76.dp))
+        Text("进程", color = V2Muted, fontSize = 13.sp, modifier = Modifier.width(pidWidth).padding(end = 6.dp))
+        Text("用户", color = V2Muted, fontSize = 13.sp, modifier = Modifier.width(userWidth).padding(end = 6.dp))
+        Text("处理器", color = V2Muted, fontSize = 13.sp, modifier = Modifier.width(cpuWidth).padding(end = 6.dp))
+        Text("内存", color = V2Muted, fontSize = 13.sp, modifier = Modifier.width(memoryWidth).padding(end = 6.dp))
+        Text(if (queued) "状态" else "显卡", color = V2Muted, fontSize = 13.sp, modifier = Modifier.width(gpuWidth).padding(end = 6.dp))
+        Text("时长", color = V2Muted, fontSize = 13.sp, modifier = Modifier.width(elapsedWidth).padding(end = 6.dp))
+        Text("启动时间", color = V2Muted, fontSize = 13.sp, modifier = Modifier.width(startedWidth).padding(end = 6.dp))
         Text("命令", color = V2Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-        Text("备注", color = V2Muted, fontSize = 13.sp, modifier = Modifier.width(150.dp))
+        Text("备注", color = V2Muted, fontSize = 13.sp, modifier = Modifier.width(noteWidth).padding(end = 6.dp))
     }
     if (tasks.isEmpty()) {
         Box(
@@ -1382,36 +1405,45 @@ private fun V2TaskTable(
                     .padding(horizontal = 12.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(task.pid, color = V2Text, fontSize = 14.sp, modifier = Modifier.width(58.dp), maxLines = 1)
-                Text(task.user, color = V2Dim, fontSize = 14.sp, modifier = Modifier.width(78.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${task.cpuPercent.roundToInt()}%", color = v2UsageColor(task.cpuPercent), fontSize = 14.sp, modifier = Modifier.width(54.dp))
-                Text("${task.memoryPercent.roundToInt()}%", color = V2Dim, fontSize = 14.sp, modifier = Modifier.width(54.dp))
+                Text(task.pid, color = V2Text, fontSize = 14.sp, modifier = Modifier.width(pidWidth).padding(end = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(task.user, color = V2Dim, fontSize = 14.sp, modifier = Modifier.width(userWidth).padding(end = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${task.cpuPercent.roundToInt()}%", color = v2UsageColor(task.cpuPercent), fontSize = 14.sp, modifier = Modifier.width(cpuWidth).padding(end = 6.dp))
+                Text("${task.memoryPercent.roundToInt()}%", color = V2Dim, fontSize = 14.sp, modifier = Modifier.width(memoryWidth).padding(end = 6.dp))
                 Text(
                     if (queued) task.state.ifBlank { "—" } else task.gpu.ifBlank { "—" },
                     color = if (!queued && task.gpu != "—") V2Green else V2Dim,
                     fontSize = 14.sp,
-                    modifier = Modifier.width(62.dp),
+                    modifier = Modifier.width(gpuWidth).padding(end = 6.dp),
                     maxLines = 1,
                 )
-                Text(task.elapsed, color = V2Dim, fontSize = 14.sp, modifier = Modifier.width(76.dp), maxLines = 1)
-                Text(
-                    task.command,
-                    color = V2Text,
-                    fontSize = 14.sp,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text(task.elapsed, color = V2Dim, fontSize = 14.sp, modifier = Modifier.width(elapsedWidth).padding(end = 6.dp), maxLines = 1)
+                Text(task.startedAt.ifBlank { "—" }, color = V2Dim, fontSize = 14.sp, modifier = Modifier.width(startedWidth).padding(end = 6.dp), maxLines = 1)
+                TaskCommandTooltip(backdrop, task, Modifier.weight(1f)) {
+                    Text(
+                        task.command,
+                        color = V2Text,
+                        fontSize = 14.sp,
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
                     task.note.ifBlank { "—" },
                     color = V2Muted,
                     fontSize = 13.sp,
-                    modifier = Modifier.width(150.dp),
+                    modifier = Modifier.width(noteWidth).padding(end = 6.dp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
+    }
+    }
+    }
+    if (scroll.maxValue > 0) HorizontalScrollbar(rememberScrollbarAdapter(scroll),
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(8.dp))
+    }
     }
 }
 
@@ -1769,6 +1801,11 @@ internal fun V2SettingsPage(
         mutableIntStateOf(normalizeTrayLightweightDelayOption(config.ui.trayLightweightDelayMinutes))
     }
     var draft by remember { mutableStateOf(ServerDraft()) }
+    var sshText by remember { mutableStateOf("") }
+    var sshMessage by remember { mutableStateOf("") }
+    var transferBusy by remember { mutableStateOf(false) }
+    var transferMessage by remember { mutableStateOf("") }
+    var exportPasswords by remember { mutableStateOf(false) }
     var diagnosticsMessage by remember { mutableStateOf("") }
     var networkHours by remember { mutableStateOf(config.polling.networkIntervalHours.toString()) }
     var networkBusy by remember { mutableStateOf(false) }
@@ -1811,8 +1848,10 @@ internal fun V2SettingsPage(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val settingsWidth = if (maxWidth < 1300.dp) maxWidth else (maxWidth - 16.dp) / 2
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp), maxItemsInEachRow = if (maxWidth < 1300.dp) 1 else 2) {
+        val settingsRatio = maxOf(1f, LocalDensity.current.fontScale / 1.35f)
+        val singleColumn = maxWidth < (1300f * settingsRatio).dp
+        val settingsWidth = if (singleColumn) maxWidth else (maxWidth - 16.dp) / 2
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp), maxItemsInEachRow = if (singleColumn) 1 else 2) {
             V2SettingsSection(backdrop, "外观", "外观与默认页面", Icons.Rounded.Image, Modifier.width(settingsWidth)) {
                 Text("壁纸", color = V2Dim, fontSize = 15.sp)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -2091,7 +2130,8 @@ internal fun V2SettingsPage(
                 }
             }
 
-            V2SettingsSection(backdrop, "通信", "通信与刷新频率", Icons.Rounded.Refresh, Modifier.width(settingsWidth)) {
+            Column(Modifier.width(settingsWidth), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            V2SettingsSection(backdrop, "通信", "通信与刷新频率", Icons.Rounded.Refresh, Modifier.fillMaxWidth(), compact = true) {
                 V2Field(apiPortText, { apiPortText = it.filter(Char::isDigit).take(5) }, "前后端通信端口", Modifier.fillMaxWidth())
                 V2IntervalRow(backdrop, "显卡活跃时", activeSeconds, listOf(1, 3, 5, 10)) { activeSeconds = it }
                 V2IntervalRow(backdrop, "显卡空闲时", idleSeconds, listOf(30, 60, 120, 300)) { idleSeconds = it }
@@ -2119,7 +2159,7 @@ internal fun V2SettingsPage(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("间隔", color = V2Dim, fontSize = 14.sp)
-                    V2Field(networkHours, { networkHours = it.filter(Char::isDigit).take(3) }, "12–168", Modifier.width(110.dp))
+                    V2Field(networkHours, { networkHours = it.filter(Char::isDigit).take(3) }, "12–168", Modifier.width((110f * settingsRatio).dp))
                     Text("小时", color = V2Dim, fontSize = 14.sp)
                     Spacer(Modifier.weight(1f))
                     V2ActionButton("保存间隔", Icons.Rounded.Save, networkBusy) {
@@ -2141,10 +2181,52 @@ internal fun V2SettingsPage(
                 if (networkMessage.isNotBlank()) Text(networkMessage, color = V2Dim, fontSize = 14.sp)
 
             }
+            if (codexIdleWatch != null) V2CodexIdleSettings(backdrop, codexIdleWatch, idleCards, apiPort, compact = true)
+            }
         }
 
         }
-        if (codexIdleWatch != null) V2CodexIdleSettings(backdrop, codexIdleWatch, idleCards, apiPort)
+        V2GlassSurface(backdrop, Modifier.fillMaxWidth(), RoundedCornerShape(24.dp), tintAlpha = 0.20f) {
+            Column(Modifier.fillMaxWidth().padding(21.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Add, null, tint = V2AccentStrong, modifier = Modifier.size(21.dp))
+                    Spacer(Modifier.width(9.dp))
+                    Column {
+                        Text("添加服务器", color = V2Text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text("当前 $serverCount 台", color = V2Dim, fontSize = 15.sp)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    V2Field(sshText, { sshText = it }, "粘贴 SSH 地址，如 ssh -p 2222 root@主机", Modifier.weight(1f))
+                    V2ActionButton("识别", Icons.Rounded.CheckCircle, false) {
+                        runCatching { parseSshAddress(sshText) }.onSuccess { parsed ->
+                            draft = draft.copy(host = parsed.host, port = parsed.port.toString(), user = parsed.user,
+                                keyFile = parsed.key.ifBlank { draft.keyFile })
+                            sshMessage = "已填入连接信息，请补名称和密码"
+                        }.onFailure { sshMessage = it.message.orEmpty() }
+                    }
+                }
+                if (sshMessage.isNotBlank()) Text(sshMessage, color = V2Dim, fontSize = 14.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    V2Field(draft.name, { draft = draft.copy(name = it) }, "显示名称", Modifier.weight(1f))
+                    V2Field(draft.host, { draft = draft.copy(host = it) }, "服务器地址", Modifier.weight(1.2f))
+                    V2Field(draft.port, { draft = draft.copy(port = it.filter(Char::isDigit).take(5)) }, "连接端口", Modifier.width(120.dp))
+                    V2Field(draft.user, { draft = draft.copy(user = it) }, "用户名", Modifier.weight(0.8f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    V2Field(draft.password, { draft = draft.copy(password = it) }, "密码（可留空）", Modifier.weight(1f), secret = true)
+                    V2Field(draft.keyFile, { draft = draft.copy(keyFile = it) }, "私钥路径（可选）", Modifier.weight(1.2f))
+                    V2Field(draft.diskPath, { draft = draft.copy(diskPath = it) }, "监控硬盘路径", Modifier.weight(0.8f))
+                    V2ActionButton("添加服务器", Icons.Rounded.Add, addBusy) {
+                        if (draft.name.isNotBlank() && draft.host.isNotBlank() && draft.user.isNotBlank()) onAddServer(draft)
+                    }
+                }
+                Text("密码仅写入本机 config.json；安全性要求高时建议使用 SSH 私钥。", color = V2Muted, fontSize = 13.sp)
+                if (addMessage.isNotBlank()) Text(addMessage, color = if (addMessage.startsWith("添加失败")) V2Red else V2Green, fontSize = 15.sp)
+            }
+        }
+
         V2SettingsSection(
             backdrop,
             "服务器管理",
@@ -2152,6 +2234,39 @@ internal fun V2SettingsPage(
             Icons.Rounded.Computer,
             Modifier.fillMaxWidth(),
         ) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                V2ActionButton("导出配置", Icons.Rounded.Save, transferBusy) {
+                    chooseServerConfig(save = true)?.let { file ->
+                        transferBusy = true
+                        wallpaperScope.launch {
+                            runCatching { withContext(Dispatchers.IO) {
+                                ServerTransfer.export(MonitorClient.serverConfigFile(apiPort).getOrThrow(), file, exportPasswords)
+                            } }.onSuccess { transferMessage = "已导出 $it 台服务器" }
+                                .onFailure { transferMessage = "导出失败：${it.message.orEmpty()}" }
+                            transferBusy = false
+                        }
+                    }
+                }
+                V2ActionButton("导入配置", Icons.Rounded.FolderOpen, transferBusy) {
+                    chooseServerConfig(save = false)?.let { file ->
+                        transferBusy = true
+                        wallpaperScope.launch {
+                            runCatching { withContext(Dispatchers.IO) {
+                                MonitorClient.importServers(apiPort, ServerTransfer.read(file)).getOrThrow()
+                            } }.onSuccess { (added, skipped) -> transferMessage = "已导入 $added 台，跳过 $skipped 台重复地址" }
+                                .onFailure { transferMessage = "导入失败：${it.message.orEmpty()}" }
+                            transferBusy = false
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(exportPasswords, { exportPasswords = it }, enabled = !transferBusy,
+                        colors = CheckboxDefaults.colors(checkedColor = V2Accent))
+                    Text("包含密码（文件明文保存）", color = V2Dim, fontSize = 14.sp)
+                }
+            }
+            if (transferMessage.isNotBlank()) Text(transferMessage, color = V2Text, fontSize = 14.sp)
+
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "隐藏只影响界面与统计；删除会从 config.json 移除服务器。",
@@ -2277,36 +2392,6 @@ internal fun V2SettingsPage(
             }
         }
 
-        V2GlassSurface(backdrop, Modifier.fillMaxWidth(), RoundedCornerShape(24.dp), tintAlpha = 0.20f) {
-            Column(Modifier.fillMaxWidth().padding(21.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Add, null, tint = V2AccentStrong, modifier = Modifier.size(21.dp))
-                    Spacer(Modifier.width(9.dp))
-                    Column {
-                        Text("添加服务器", color = V2Text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Text("当前 $serverCount 台", color = V2Dim, fontSize = 15.sp)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    V2Field(draft.name, { draft = draft.copy(name = it) }, "显示名称", Modifier.weight(1f))
-                    V2Field(draft.host, { draft = draft.copy(host = it) }, "服务器地址", Modifier.weight(1.2f))
-                    V2Field(draft.port, { draft = draft.copy(port = it.filter(Char::isDigit).take(5)) }, "连接端口", Modifier.width(120.dp))
-                    V2Field(draft.user, { draft = draft.copy(user = it) }, "用户名", Modifier.weight(0.8f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    V2Field(draft.password, { draft = draft.copy(password = it) }, "密码（可留空）", Modifier.weight(1f), secret = true)
-                    V2Field(draft.keyFile, { draft = draft.copy(keyFile = it) }, "私钥路径（可选）", Modifier.weight(1.2f))
-                    V2Field(draft.diskPath, { draft = draft.copy(diskPath = it) }, "监控硬盘路径", Modifier.weight(0.8f))
-                    V2ActionButton("添加服务器", Icons.Rounded.Add, addBusy) {
-                        if (draft.name.isNotBlank() && draft.host.isNotBlank() && draft.user.isNotBlank()) onAddServer(draft)
-                    }
-                }
-                Text("密码仅写入本机 config.json；安全性要求高时建议使用 SSH 私钥。", color = V2Muted, fontSize = 13.sp)
-                if (addMessage.isNotBlank()) Text(addMessage, color = if (addMessage.startsWith("添加失败")) V2Red else V2Green, fontSize = 15.sp)
-            }
-        }
-
         V2GlassSurface(backdrop, Modifier.fillMaxWidth().height(82.dp), RoundedCornerShape(22.dp), tintAlpha = 0.18f) {
             Row(Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Computer, null, tint = V2Accent, modifier = Modifier.size(22.dp))
@@ -2354,10 +2439,11 @@ private fun V2SettingsSection(
     icon: ImageVector,
     modifier: Modifier,
     headerAction: (@Composable () -> Unit)? = null,
+    compact: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     V2GlassSurface(backdrop, modifier, RoundedCornerShape(24.dp), tintAlpha = 0.20f) {
-        Column(Modifier.fillMaxWidth().padding(21.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+        Column(Modifier.fillMaxWidth().padding(if (compact) 18.dp else 21.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 11.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(icon, null, tint = V2AccentStrong, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(9.dp))
@@ -2383,7 +2469,7 @@ private fun V2IntervalRow(
     onSelected: (Int) -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = V2Dim, fontSize = 15.sp, modifier = Modifier.width(110.dp))
+        Text(label, color = V2Dim, fontSize = 15.sp, modifier = Modifier.width((110f * maxOf(1f, LocalDensity.current.fontScale / 1.35f)).dp))
         V2SegmentedSlider(
             backdrop = backdrop,
             labels = displayLabels?.takeIf { it.size == options.size }
@@ -2411,7 +2497,7 @@ private fun V2ActionButton(label: String, icon: ImageVector, busy: Boolean, onCl
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun V2CodexIdleSettings(backdrop: Backdrop, watcher: CodexIdleWatch, detected: List<IdleCard>, port: Int) {
+private fun V2CodexIdleSettings(backdrop: Backdrop, watcher: CodexIdleWatch, detected: List<IdleCard>, port: Int, compact: Boolean = false) {
     val saved = watcher.rule
     var showHelp by remember { mutableStateOf(false) }
     var cards by remember(saved) { mutableStateOf(saved.cards) }
@@ -2420,19 +2506,21 @@ private fun V2CodexIdleSettings(backdrop: Backdrop, watcher: CodexIdleWatch, det
     var seconds by remember(saved) { mutableStateOf(saved.seconds.toString()) }
     var thread by remember(saved) { mutableStateOf(saved.thread) }
     var executable by remember(saved) { mutableStateOf(saved.executable) }
+    var showExecutable by remember { mutableStateOf(saved.executable.isNotBlank()) }
     var message by remember(saved) { mutableStateOf(saved.message) }
     var repeatAlerts by remember(saved) { mutableStateOf(saved.repeatAlerts) }
     val active = watcher.running
     val available = (detected + saved.cards + cards).distinct()
     if (showHelp) V2CodexIdleHelp { showHelp = false }
     V2SettingsSection(backdrop, "Codex", "显卡空闲提醒 · Codex", Icons.Rounded.Memory, Modifier.fillMaxWidth(),
-        headerAction = { V2ActionButton("使用方法", Icons.Rounded.HelpOutline, false) { showHelp = true } },
+        headerAction = { V2ActionButton("使用方法", Icons.Rounded.HelpOutline, false) { showHelp = true } }, compact = compact,
     ) {
-        Text("选择要监控的显卡", color = V2Text, fontSize = 16.sp)
+        if (!compact) Text("选择要监控的显卡", color = V2Text, fontSize = 16.sp)
         if (available.isEmpty()) Text("服务器连通后，显卡会显示在这里。", color = V2Dim, fontSize = 14.sp)
         for ((node, nodeCards) in available.groupBy { it.node }) {
-            Text(node, color = V2Text, fontSize = 16.sp)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (!compact) Text(node, color = V2Text, fontSize = 16.sp)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.Center) {
+                if (compact) Text(node, color = V2Text, fontSize = 16.sp, modifier = Modifier.align(Alignment.CenterVertically))
                 for (card in nodeCards.sortedBy { it.index }) {
                     val toggle = { checked: Boolean -> cards = if (checked) (cards + card).distinct() else cards - card }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2444,26 +2532,28 @@ private fun V2CodexIdleSettings(backdrop: Backdrop, watcher: CodexIdleWatch, det
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            V2Field(util, { util = it }, "利用率上限（%）", Modifier.weight(1f), enabled = !active)
-            V2Field(memory, { memory = it }, "已用显存低于（MiB）", Modifier.weight(1f), enabled = !active)
-            V2Field(seconds, { seconds = it }, "空闲持续（秒）", Modifier.weight(1f), enabled = !active)
+            V2Field(util, { util = it }, "利用率 ≤ %", Modifier.weight(1f), enabled = !active)
+            V2Field(memory, { memory = it }, "显存 < MiB", Modifier.weight(1f), enabled = !active)
+            V2Field(seconds, { seconds = it }, "持续（秒）", Modifier.weight(1f), enabled = !active)
         }
-        V2Field(thread, { thread = it }, "Codex 对话 ID（留空则在此试跑）", Modifier.fillMaxWidth(), enabled = !active)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            V2Field(thread, { thread = it }, "Codex 对话 ID（留空则本地试跑）", Modifier.weight(1f), enabled = !active)
+            if (compact && thread.isNotBlank()) V2ActionButton("CLI 路径", Icons.Rounded.FolderOpen, false) { showExecutable = !showExecutable }
+        }
         if (thread.isNotBlank()) {
-            V2Field(executable, { executable = it }, "本机 codex.exe 路径（可自动查找）", Modifier.fillMaxWidth(), enabled = !active)
+            if (!compact || showExecutable) V2Field(executable, { executable = it }, "本机 codex.exe 路径（可自动查找）", Modifier.fillMaxWidth(), enabled = !active)
             OutlinedTextField(message, { message = it.take(4000) }, enabled = !active,
                 label = { Text("发送给 Codex 的消息") }, modifier = Modifier.fillMaxWidth(),
-                textStyle = XerverTextStyle.copy(color = V2Text), minLines = 3, maxLines = 6,
+                textStyle = XerverTextStyle.copy(color = V2Text), minLines = if (compact) 2 else 3, maxLines = if (compact) 3 else 6,
                 colors = TextFieldDefaults.outlinedTextFieldColors(textColor = V2Text, focusedLabelColor = V2Accent,
                     unfocusedLabelColor = V2Dim, cursorColor = V2Accent))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(repeatAlerts, { repeatAlerts = it }, enabled = !active,
                 colors = CheckboxDefaults.colors(checkedColor = V2Accent))
-            Text("持续监控：显卡再次从忙变为空闲时继续提醒", color = V2Text, fontSize = 15.sp)
+            Text("持续监控：再次从忙变闲时提醒", color = V2Text, fontSize = 15.sp)
         }
-        Text("任意一张已勾选的卡达标即提醒。未勾选持续监控时，首次提醒后停止。", color = V2Dim, fontSize = 14.sp)
-        Text("节点无排队任务才计时。启动时保存设置，退出 Xerver 后停止监控。", color = V2Dim, fontSize = 14.sp)
+        if (!compact) Text("任一卡达标且节点无排队任务才提醒；默认提醒一次后停止。", color = V2Dim, fontSize = 14.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             V2ActionButton(if (active) "停止监控" else if (thread.isBlank()) "本地试跑" else "启动并发送提醒",
                 Icons.Rounded.Refresh, false) {
@@ -2576,6 +2666,7 @@ private fun copyTaskToClipboard(task: MonitorTask): Boolean = runCatching {
         "State: ${task.state}",
         "Command: ${task.command}",
         "Time: ${task.elapsed}",
+        "Started at (server time): ${task.startedAt}",
         "Note: ${task.note}",
     ).joinToString("\n")
     Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
@@ -2590,4 +2681,15 @@ private fun chooseWallpaper(): String? {
     dialog.isVisible = true
     val file = dialog.file ?: return null
     return File(dialog.directory, file).absolutePath
+}
+
+private fun chooseServerConfig(save: Boolean): File? {
+    val dialog = FileDialog(null as Frame?, if (save) "导出服务器配置" else "导入服务器配置",
+        if (save) FileDialog.SAVE else FileDialog.LOAD)
+    if (save) dialog.file = "xerver-servers.json"
+    dialog.filenameFilter = java.io.FilenameFilter { _, name -> name.endsWith(".json", true) }
+    return try {
+        dialog.isVisible = true
+        dialog.file?.let { File(dialog.directory, it) }
+    } finally { dialog.dispose() }
 }

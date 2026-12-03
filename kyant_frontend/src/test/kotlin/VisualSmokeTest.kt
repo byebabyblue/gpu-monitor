@@ -29,15 +29,25 @@ class VisualSmokeTest {
     @Test
     fun renderGpuAndNetworkPreviewsWhenRequested() {
         val output = System.getenv("XERVER_VISUAL_QA_DIR")?.let(::File) ?: return
+        val requestedPages = System.getenv("XERVER_VISUAL_QA_PAGES")?.split(",")
         output.mkdirs()
+        val previewSettings = File(output, "preview-settings.json").apply {
+            writeText(com.google.gson.Gson().toJson(IdleRule(thread = "00000000-0000-0000-0000-000000000000")))
+        }
         SwingUtilities.invokeAndWait {
             for (width in listOf(760, 1100, 1600)) {
-            for (fontScale in listOf(1.35f)) {
+            for (fontScale in listOf(1.35f, 1.82f)) {
             for (darkText in listOf(false, true)) {
-                for (page in (if (width == 1600) listOf("settings", "overview", "gpu", "network", "home", "node", "palette-clear", "palette-ice", "palette-violet", "palette-aqua", "palette-warm") else listOf("settings", "overview", "gpu", "network", "home", "node"))) {
+                for (page in (if (width == 1600) listOf("settings", "overview", "gpu", "network", "home", "node", "tasks", "palette-clear", "palette-ice", "palette-violet", "palette-aqua", "palette-warm") else listOf("settings", "overview", "gpu", "network", "home", "node", "tasks"))) {
+                    if (requestedPages != null && page !in requestedPages) continue
+                    if (fontScale > 1.4f && page !in listOf("settings", "tasks", "network")) continue
                     val scene = ImageComposeScene(width = width, height = 1500, density = Density(1f, fontScale)) {
                         CompositionLocalProvider(androidx.compose.material.LocalTextStyle provides XerverTextStyle, LocalV2DarkText provides darkText, LocalV2CardBlurLevel provides BlurLevelMedium, LocalV2GlassTint provides if (page.startsWith("palette-")) page.removePrefix("palette-") else "clear") {
                             val backdrop = rememberLayerBackdrop()
+                            val watch = androidx.compose.runtime.remember {
+                                CodexIdleWatch(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main),
+                                    previewSettings)
+                            }
                             val sample = showcaseMonitorServer().copy(name = "计算节点一", lastUpdate = "2026-10-18 12:00:00", gpus = showcaseMonitorServer().gpus.take(2).map { it.copy(name = "NVIDIA H100 80GB") },
                                 disks = (1..6).map { MonitorDisk("/data$it", "storage-$it:/volume", "/data$it", 4000.0, 1800.0 + it * 200, 45.0 + it * 5) },
                                 networkCheckedAt = System.currentTimeMillis() / 1000.0,
@@ -66,12 +76,15 @@ class VisualSmokeTest {
                                     }
                                 }
                                 else if (page == "gpu") V2GpuPage(backdrop, serverSamples, 0, showcaseHistory().take(2), 1440, {}, {}, Modifier.fillMaxSize().padding(24.dp))
+                                else if (page == "tasks") Column(Modifier.fillMaxSize().padding(24.dp)) {
+                                    V2TaskTable(backdrop, "运行中", listOf(MonitorTask(pid = "4194303", user = "root", cpuPercent = 8.5, memoryPercent = 2.0, note = "", command = "python train.py --config configs/experiment.yaml --output /data/experiment", startedAt = "2026-12-02 10:20:30", elapsed = "200-23:59:59", state = "R", gpu = "●")), false, {})
+                                }
                                 else if (page == "home") V2HomePage(backdrop, listOf(sample), {}, Modifier.fillMaxSize().padding(24.dp))
                                 else if (page == "node") V2NodePage(backdrop, serverSamples, 0, {}, Modifier.fillMaxSize().padding(24.dp))
                                 else if (page == "overview") V2OverviewPage(backdrop, listOf(sample), {}, Modifier.fillMaxSize().padding(24.dp))
                                 else if (page == "settings") V2SettingsPage(
                                     backdrop, DashboardConfig(), 0, 1, listOf(sample.name), false, "", false, "", "", false, "", 0L,
-                                    {}, {}, {}, {}, {}, {}, { _, _ -> }, {}, {}, {}, {}, { _, _ -> }, {}, Modifier.fillMaxSize().padding(24.dp))
+                                    {}, {}, {}, {}, {}, {}, { _, _ -> }, {}, {}, {}, {}, { _, _ -> }, {}, Modifier.fillMaxSize().padding(24.dp), codexIdleWatch = watch, idleCards = sample.gpus.map { IdleCard(sample.name,it.index) })
                                 else Box(Modifier.padding(64.dp)) { V2NetworkPanel(backdrop, sample) }
                             }
                         }
