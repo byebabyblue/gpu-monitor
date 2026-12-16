@@ -242,6 +242,19 @@ class ServerInfo:
         self._prev_gpu_active: dict[int, bool] = {}   # gpu_idx -> was active last poll
         self._gpu_freed_at: dict[int, float] = {}     # gpu_idx -> when it became idle
 
+    def copy_for_update(self):
+        """Detach mutable state while sharing the immutable historical samples.
+
+        append_sample only changes the series list, never a published point.
+        Preserve aliases between the display order and the device index, even
+        for temporarily absent GPUs. Demo series have no device index.
+        """
+        memo = {id(series): series.copy() for series in self._gpu_history_by_index.values()}
+        for series in self.gpu_history:
+            if id(series) not in memo:
+                memo[id(series)] = series.copy()
+        return copy.deepcopy(self, memo)
+
 
 # ═══════════════════════════════════════════════════════════════════════
 #  SSH helpers
@@ -619,7 +632,7 @@ BEGIN {
         "--sort=-pcpu 2>/dev/null | head -n 80"
     )
 
-    def __init__(self, ssh: SSHConnection, disk_path: str = "."):
+    def __init__(self, ssh: SSHConnection, disk_path: str = ".", *, wake_event=None):
         self.ssh = ssh
         self.disk_path = str(disk_path or ".").strip() or "."
         # A new SSH connection must always perform one disk scan.  Keep a
@@ -638,6 +651,9 @@ BEGIN {
         self._network_force = threading.Event()
         self._network_force_at = 0.0
         self._network_key, self._network_host = NETWORK_PROBES.identity(ssh)
+        self._wake_event = wake_event
+        if wake_event is not None:
+            NETWORK_PROBES.subscribe(self._network_key, wake_event)
 
     def request_network_refresh(self, requested_at=None):
         with self._network_lock:
@@ -645,9 +661,13 @@ BEGIN {
                     and not self._network_force.is_set()):
                 self._network_force_at = requested_at if requested_at is not None else time.time()
                 self._network_force.set()
+                if self._wake_event is not None:
+                    self._wake_event.set()
 
     def stop_network(self):
         self._network_stopped.set()
+        if self._wake_event is not None:
+            NETWORK_PROBES.unsubscribe(self._network_key, self._wake_event)
         with self._network_lock:
             ssh = self._probe_ssh
         if ssh:
@@ -657,7 +677,7 @@ BEGIN {
         if self._network_stopped.is_set():
             return
         interval = RefreshSettings.network_interval_hours * 3600
-        cached = NETWORK_PROBES.cached(self._network_key)
+        cached = NETWORK_PROBES.cached(self._network_key, newer_than=self._network_result[1])
         with self._network_lock:
             if cached[1] and (not self._network_result[1] or cached[1] >= self._network_result[1]):
                 self._network_result = cached
@@ -945,6 +965,8 @@ class MonitorThread(QThread):
         self.interval = interval
         self.known_hosts_path = known_hosts_path
         self._stop    = False
+        self._wake = threading.Event()
+        self._reload = False
         self.ssh: SSHConnection | None = None
         self.collector: DataCollector | None = None
         self.info     = ServerInfo(cfg["name"])
@@ -961,6 +983,7 @@ class MonitorThread(QThread):
     def stop(self):
         self._stop = True
         self.requestInterruption()
+        self._wake.set()
         self._host_key_event.set()
         if self.collector:
             self.collector.stop_network()
@@ -981,6 +1004,8 @@ class MonitorThread(QThread):
             self._accepted_host_key_name = None
             self._remember_host_key = False
             self._host_key_event.set()
+        self._reload = True
+        self._wake.set()
         if ssh:
             ssh.disconnect()
 
@@ -1008,34 +1033,41 @@ class MonitorThread(QThread):
             "fingerprint": error.fingerprint,
         }
         with self._host_key_lock:
+            if self._stop or self._reload:
+                return None
             self._host_key_prompt = prompt
             self._host_key_decision = None
             self._host_key_event.clear()
         self.host_key_required.emit(self.cfg["name"], prompt)
-        while not self._stop and not self.isInterruptionRequested():
-            if self._host_key_event.wait(0.25):
-                with self._host_key_lock:
-                    decision = self._host_key_decision
-                    self._host_key_prompt = None
-                    self._host_key_decision = None
-                return decision
-        return None
+        if not self._stop and not self.isInterruptionRequested():
+            self._host_key_event.wait()
+        with self._host_key_lock:
+            decision = self._host_key_decision
+            self._host_key_prompt = None
+            self._host_key_decision = None
+            self._host_key_blocked = decision == "reject"
+            self._host_key_event.clear()
+        return decision
 
     def _emit_snapshot(self):
         """Emit an object the worker will no longer mutate."""
         name = self.cfg["name"]
         snapshot = self.info
+        self.info = snapshot.copy_for_update()
         self.data_ready.emit(name, snapshot)
-        self.info = copy.deepcopy(snapshot)
 
     def run(self):
         retries = 0
         while not self._stop and not self.isInterruptionRequested():
+            self._reload = False
             if self._host_key_blocked:
-                self._sleep(0.5)
+                self._host_key_event.wait()
                 continue
             # ── (re)connect ───────────────────────────────────────────
             if self.ssh is None or not self.ssh.connected():
+                if self.collector is not None:
+                    self.collector.stop_network()
+                    self.collector = None
                 self.status_changed.emit(self.cfg["name"], "connecting")
                 try:
                     accepted_host_key = self._accepted_host_key
@@ -1054,7 +1086,7 @@ class MonitorThread(QThread):
                         remember_host_key=remember_host_key,
                     )
                     self.ssh.connect()
-                    self.collector = DataCollector(self.ssh, self.cfg.get("disk_path", "."))
+                    self.collector = DataCollector(self.ssh, self.cfg.get("disk_path", "."), wake_event=self._wake)
                     self._accepted_host_key = None
                     self._accepted_host_key_name = None
                     self._remember_host_key = False
@@ -1070,7 +1102,6 @@ class MonitorThread(QThread):
                     self._emit_snapshot()
                     decision = self._wait_for_host_key_decision(error)
                     if decision == "reject":
-                        self._host_key_blocked = True
                         self.info.status = "disconnected"
                         self.info.error = "已拒绝服务器主机指纹"
                         self._emit_snapshot()
@@ -1159,16 +1190,25 @@ class MonitorThread(QThread):
             self.ssh.disconnect()
 
     def _sleep(self, secs):
-        end = time.time() + secs
-        while (not self._stop and not self.isInterruptionRequested()
-               and time.time() < end):
+        # A manual probe or its result should not force an extra SSH metrics
+        # poll. Keep the original monotonic deadline across all notifications.
+        end = time.monotonic() + secs
+        while True:
+            self._wake.clear()
+            if self._stop or self._reload or self.isInterruptionRequested() or time.monotonic() >= end:
+                return
+            deadline = end
             collector = self.collector
             if collector and self.info.connected:
                 previous = self.info.network_checked_at
                 collector._refresh_network(self.info)
                 if collector is self.collector and self.info.network_checked_at != previous:
                     self._emit_snapshot()
-            time.sleep(0.25)
+                if self.info.network_checked_at:
+                    remaining = self.info.network_checked_at + RefreshSettings.network_interval_hours * 3600 - time.time()
+                    if remaining > 0:
+                        deadline = min(deadline, time.monotonic() + remaining)
+            self._wake.wait(max(0, deadline - time.monotonic()))
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1279,6 +1319,7 @@ class MockMonitorThread(QThread):
         self.cfg = cfg
         self.interval = interval
         self._stop = False
+        self._stopped = threading.Event()
         self.profile = _MOCK_PROFILES[profile_idx % len(_MOCK_PROFILES)]
         self.info = ServerInfo(cfg["name"])
         self._last_gpu_activity = time.time()
@@ -1316,6 +1357,7 @@ class MockMonitorThread(QThread):
     def stop(self):
         self._stop = True
         self.requestInterruption()
+        self._stopped.set()
 
     def rename(self, new_name: str):
         self.cfg["name"] = new_name
@@ -1324,7 +1366,7 @@ class MockMonitorThread(QThread):
     def run(self):
         # simulate brief "connecting" phase
         self.status_changed.emit(self.cfg["name"], "connecting")
-        self.msleep(random.randint(400, 1000))
+        self._stopped.wait(random.uniform(0.4, 1.0))
         if self._stop or self.isInterruptionRequested():
             return
         self.status_changed.emit(self.cfg["name"], "connected")
@@ -1430,8 +1472,8 @@ class MockMonitorThread(QThread):
             info.last_update = datetime.now()
 
             info.name = self.cfg["name"]
+            self.info = info.copy_for_update()
             self.data_ready.emit(self.cfg["name"], info)
-            self.info = copy.deepcopy(info)
 
             # Adaptive refresh: check GPU activity
             any_active = any(g.get("mem_used", 0) >= 20 for g in info.gpus)
@@ -1442,11 +1484,7 @@ class MockMonitorThread(QThread):
             else:
                 sleep_interval = RefreshSettings.gpu_active_interval
 
-            # sleep
-            end = time.time() + sleep_interval
-            while (not self._stop and not self.isInterruptionRequested()
-                   and time.time() < end):
-                time.sleep(0.25)
+            self._stopped.wait(sleep_interval)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -2210,10 +2248,13 @@ class MonitorState:
         if self._closing or name not in self._threads:
             return
         with self._state_lock:
+            previous = self._servers.get(name)
             self._servers[name] = info
-        self._record_unmatched_commands(
-            name, info.running_tasks + info.queued_tasks
-        )
+        # GPU and network snapshots frequently repeat the last process scan.
+        # Avoid matching and redacting unchanged command lines on every tick.
+        if previous is None or (previous.running_tasks != info.running_tasks
+                                or previous.queued_tasks != info.queued_tasks):
+            self._record_unmatched_commands(name, info.running_tasks + info.queued_tasks)
         if name in self._cards:
             self._cards[name].update_info(info)
         if name == self._current:
@@ -2230,6 +2271,8 @@ class MonitorState:
 
 
     def _on_host_key_required(self, name, prompt):
+        if self._closing or name not in self._threads:
+            return
         with self._state_lock:
             self._host_key_prompts[name] = dict(prompt)
             info = self._servers.get(name)
@@ -2278,10 +2321,15 @@ class MonitorState:
                 thread.data_ready.disconnect(self._on_data)
                 thread.status_changed.disconnect(self._on_status)
                 thread.conn_lost.disconnect(self._on_connection_lost)
+                thread.host_key_required.disconnect(self._on_host_key_required)
             except (TypeError, RuntimeError):
                 pass
+            # The QObject parent otherwise retains every removed monitor and
+            # its 24-hour history until the entire application exits.
+            thread.finished.connect(thread.deleteLater)
             thread.stop()
-            thread.wait(3000)
+            if thread.wait(3000):
+                thread.deleteLater()
 
         # remove from config
         self._cfg["servers"] = [s for s in self._cfg.get("servers", []) if s.get("name") != name]
@@ -2299,6 +2347,7 @@ class MonitorState:
         # remove from data
         with self._state_lock:
             self._servers.pop(name, None)
+            self._host_key_prompts.pop(name, None)
 
         if hasattr(self, "_detail_views") and name in self._detail_views:
             view = self._detail_views.pop(name)
@@ -2441,19 +2490,21 @@ class MonitorState:
 
 
     @staticmethod
-    def _history_to_dict(info, range_minutes=1440):
+    def _history_to_dict(info, range_minutes=1440, *, include_daily=True):
         series = []
         for index, history in enumerate(info.gpu_history):
             points = history_points(history, range_minutes)
             gpu_name = ""
             if index < len(info.gpus):
                 gpu_name = str(info.gpus[index].get("name", ""))
-            series.append({
+            entry = {
                 "index": info.gpus[index]["idx"] if index < len(info.gpus) else index,
                 "name": gpu_name,
                 "points": points,
-                "daily_points": history_points(history, 1440),
-            })
+            }
+            if include_daily:
+                entry["daily_points"] = points if range_minutes == 1440 else history_points(history, 1440)
+            series.append(entry)
         return {"server": info.name, "series": series}
 
 
@@ -2652,6 +2703,10 @@ class MonitorState:
         self._cfg["ui"] = ui
         if not self._save_config():
             raise OSError("Unable to save configuration")
+        if "network_interval_hours" in settings_payload:
+            for thread in getattr(self, "_threads", {}).values():
+                if isinstance(thread, MonitorThread):
+                    thread._wake.set()
         return {
             "ok": True,
             "restart_required": restart_required,
@@ -2837,21 +2892,22 @@ class MonitorState:
                 return True
 
             def do_GET(self):
-                path = urlsplit(self.path).path
+                url = urlsplit(self.path)
+                path = url.path
                 if path == "/api/servers":
                     with sv._state_lock:
                         items = list(sv._servers.items())
-                    data = {
-                        name: sv._server_to_dict(info) for name, info in items
-                    }
-                    self._send_json(data)
+                    serialize = (sv._idle_sample_to_dict if parse_qs(url.query).get("view") == ["idle"]
+                                 else sv._server_to_dict)
+                    self._send_json({name: serialize(info) for name, info in items})
                 elif path == "/api/config":
                     self._send_json(sv._api_config_dict())
                 elif path == "/api/host-key-prompts":
                     self._send_json(sv._api_host_key_prompts())
                 elif path.startswith("/api/servers/") and path.endswith("/history"):
                     try:
-                        range_minutes = int(parse_qs(urlsplit(self.path).query).get("range_minutes", ["1440"])[0])
+                        params = parse_qs(url.query)
+                        range_minutes = int(params.get("range_minutes", ["1440"])[0])
                         if range_minutes not in RANGE_BUCKET_SECONDS:
                             raise ValueError()
                     except (ValueError, TypeError):
@@ -2862,7 +2918,9 @@ class MonitorState:
                     with sv._state_lock:
                         info = sv._servers.get(name)
                     if info is not None:
-                        self._send_json(sv._history_to_dict(info, range_minutes))
+                        self._send_json(sv._history_to_dict(
+                            info, range_minutes, include_daily=params.get("include_daily") != ["0"]
+                        ))
                     else:
                         self._send_error(404, "Server not found")
                 elif path.startswith("/api/servers/"):
@@ -2969,11 +3027,26 @@ class MonitorState:
             server.daemon_threads = True
             self._api_server = server
             backend_logger.info("Local API listening on 127.0.0.1:%s", self._api_port)
-            server.serve_forever(poll_interval=0.25)
+            server.serve_forever(poll_interval=1.0)
         except OSError:
             self._api_server = None
             backend_logger.exception("Local API failed to listen on 127.0.0.1:%s", self._api_port)
 
+
+    @staticmethod
+    def _idle_sample_to_dict(info):
+        """Only the fields required to validate an idle alert. Never send task commands."""
+        return {
+            "connected": info.connected,
+            "error": info.error,
+            "last_update": info.last_update.isoformat(sep=" ", timespec="seconds") if info.last_update else None,
+            "queued_count": len(info.queued_tasks),
+            "gpus": [
+                {"index": g["idx"], "util_percent": g["util"],
+                 "memory_used_mib": g["mem_used"], "memory_total_mib": g["mem_total"]}
+                for g in info.gpus
+            ],
+        }
 
     def _server_to_dict(self, info):
         def task_to_dict(task):

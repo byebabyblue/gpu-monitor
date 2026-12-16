@@ -70,6 +70,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,6 +97,8 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.FileDialog
@@ -169,10 +172,32 @@ internal fun isStartupAppearanceReady(
     systemAppearanceReady &&
     readyWallpaperPath == configuredWallpaperPath
 
+// Observe visibility outside the frame loop. A hidden Compose window can stop
+// drawing frames while an already running LaunchedEffect keeps doing I/O.
+internal suspend fun whileDashboardVisible(isVisible: () -> Boolean, block: suspend () -> Unit) {
+    snapshotFlow(isVisible).collectLatest { visible ->
+        if (visible) block()
+    }
+}
+
+internal suspend fun observeGpuHistory(
+    lastUpdate: () -> String,
+    intervalMillis: Long,
+    fetch: suspend () -> Boolean,
+) {
+    // The dashboard already receives each server's sample timestamp. Skip
+    // unchanged idle samples, coalesce rapid updates and retry transient errors.
+    snapshotFlow(lastUpdate).conflate().collect {
+        while (!fetch()) delay(intervalMillis)
+        delay(2_000L)
+    }
+}
+
 @Composable
 internal fun GpuMonitorDashboardV2(
     updateController: AppUpdateController,
     codexIdleWatch: CodexIdleWatch? = null,
+    isDashboardVisible: () -> Boolean,
     showCloseDialog: Boolean,
     onDismissCloseDialog: () -> Unit,
     onTrayLightweightPolicyChanged: (Boolean, Int) -> Unit,
@@ -189,7 +214,6 @@ internal fun GpuMonitorDashboardV2(
     var selectedServerName by remember { mutableStateOf<String?>(null) }
     var selectedTab by remember { mutableStateOf(V2Tab.Home) }
     var config by remember { mutableStateOf(DashboardConfig(PollSettings(apiPort = apiPort))) }
-    var history by remember { mutableStateOf<List<GpuHistorySeries>>(emptyList()) }
     var apiOnline by remember { mutableStateOf(false) }
     var apiMessage by remember { mutableStateOf("正在连接后端…") }
     var refreshTick by remember { mutableIntStateOf(0) }
@@ -340,44 +364,33 @@ internal fun GpuMonitorDashboardV2(
     }
 
     LaunchedEffect(apiPort, refreshTick, config.polling.gpuActiveSeconds, config.ui.hiddenServers) {
-        while (true) {
-            withContext(Dispatchers.IO) { MonitorClient.fetchServers(apiPort) }
-                .onSuccess { fresh ->
-                    servers = fresh
-                    val visibleFresh = fresh.filterNot { it.name in config.ui.hiddenServers }
-                    selectedServerName = when {
-                        visibleFresh.isEmpty() -> null
-                        selectedServerName == null -> visibleFresh.first().name
-                        visibleFresh.none { it.name == selectedServerName } -> visibleFresh.first().name
-                        else -> selectedServerName
+        whileDashboardVisible(isDashboardVisible) {
+            while (true) {
+                withContext(Dispatchers.IO) { MonitorClient.fetchServers(apiPort) }
+                    .onSuccess { fresh ->
+                        servers = fresh
+                        val visibleFresh = fresh.filterNot { it.name in config.ui.hiddenServers }
+                        selectedServerName = when {
+                            visibleFresh.isEmpty() -> null
+                            selectedServerName == null -> visibleFresh.first().name
+                            visibleFresh.none { it.name == selectedServerName } -> visibleFresh.first().name
+                            else -> selectedServerName
+                        }
+                        apiOnline = true
+                        apiMessage = if (visibleFresh.isEmpty()) "0/0 在线" else "${visibleFresh.count { it.connected }}/${visibleFresh.size} 在线"
                     }
-                    apiOnline = true
-                    apiMessage = if (visibleFresh.isEmpty()) "0/0 在线" else "${visibleFresh.count { it.connected }}/${visibleFresh.size} 在线"
+                    .onFailure { error ->
+                        apiOnline = false
+                        apiMessage = "后端未连接 · 127.0.0.1:$apiPort"
+                        if (servers.isEmpty()) selectedServerName = null
+                        if (error.message?.isNotBlank() == true) settingsMessage = settingsMessage.ifBlank { "无法连接后端" }
+                    }
+                if (apiOnline) {
+                    withContext(Dispatchers.IO) { MonitorClient.fetchHostKeyPrompts(apiPort) }
+                        .onSuccess { prompts -> hostKeyPrompts = prompts }
                 }
-                .onFailure { error ->
-                    apiOnline = false
-                    apiMessage = "后端未连接 · 127.0.0.1:$apiPort"
-                    if (servers.isEmpty()) selectedServerName = null
-                    if (error.message?.isNotBlank() == true) settingsMessage = settingsMessage.ifBlank { "无法连接后端" }
-                }
-            withContext(Dispatchers.IO) { MonitorClient.fetchHostKeyPrompts(apiPort) }
-                .onSuccess { prompts -> hostKeyPrompts = prompts }
-            delay(max(1, config.polling.gpuActiveSeconds) * 1000L)
-        }
-    }
-
-    LaunchedEffect(apiPort, selectedServerName, refreshTick, config.polling.gpuActiveSeconds, config.ui.gpuHistoryRangeMinutes) {
-        history = emptyList()
-        while (true) {
-            val name = selectedServerName
-            if (name == null) {
-                history = emptyList()
-            } else {
-                withContext(Dispatchers.IO) { MonitorClient.fetchHistory(apiPort, name, config.ui.gpuHistoryRangeMinutes) }
-                    .onSuccess { history = it }
-                    .onFailure { /* Keep the last good history through a transient timeout. */ }
+                delay(max(1, config.polling.gpuActiveSeconds) * 1000L)
             }
-            delay(max(2, config.polling.gpuActiveSeconds) * 1000L)
         }
     }
 
@@ -441,24 +454,45 @@ internal fun GpuMonitorDashboardV2(
                         modifier = Modifier.fillMaxSize().padding(horizontal = 22.dp),
                     )
 
-                    V2Tab.Gpu -> V2GpuPage(
-                        backdrop = contentBackdrop,
-                        servers = visibleServers,
-                        selectedIndex = selectedIndex,
-                        history = history,
-                        rangeMinutes = config.ui.gpuHistoryRangeMinutes,
-                        onSelected = { index -> selectedServerName = visibleServers.getOrNull(index)?.name },
-                        onRangeSelected = { requestedMinutes ->
-                            val normalizedMinutes = normalizeGpuHistoryRangeMinutes(requestedMinutes)
-                            if (normalizedMinutes != config.ui.gpuHistoryRangeMinutes) {
-                                config = config.copy(
-                                    ui = config.ui.copy(gpuHistoryRangeMinutes = normalizedMinutes),
-                                )
-                                pendingHistoryRangeSave = normalizedMinutes
+                    V2Tab.Gpu -> {
+                        val name = visibleServers.getOrNull(selectedIndex)?.name
+                        val range = config.ui.gpuHistoryRangeMinutes
+                        var history by remember(apiPort, name, range) { mutableStateOf<List<GpuHistorySeries>>(emptyList()) }
+                        var paused by remember(apiPort, name, range) { mutableStateOf(false) }
+                        if (name != null && !paused) {
+                            LaunchedEffect(apiPort, name, range, refreshTick) {
+                                whileDashboardVisible(isDashboardVisible) {
+                                    observeGpuHistory(
+                                        lastUpdate = { servers.firstOrNull { it.name == name }?.lastUpdate.orEmpty() },
+                                        intervalMillis = max(2, config.polling.gpuActiveSeconds) * 1000L,
+                                    ) {
+                                        withContext(Dispatchers.IO) { MonitorClient.fetchHistory(apiPort, name, range) }
+                                            .onSuccess { history = it }.isSuccess
+                                    }
+                                }
                             }
-                        },
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 22.dp),
-                    )
+                        }
+                        V2GpuPage(
+                            backdrop = contentBackdrop,
+                            servers = visibleServers,
+                            selectedIndex = selectedIndex,
+                            history = history,
+                            paused = paused,
+                            onTogglePause = { paused = !paused },
+                            rangeMinutes = range,
+                            onSelected = { index -> selectedServerName = visibleServers.getOrNull(index)?.name },
+                            onRangeSelected = { requestedMinutes ->
+                                val normalizedMinutes = normalizeGpuHistoryRangeMinutes(requestedMinutes)
+                                if (normalizedMinutes != config.ui.gpuHistoryRangeMinutes) {
+                                    config = config.copy(
+                                        ui = config.ui.copy(gpuHistoryRangeMinutes = normalizedMinutes),
+                                    )
+                                    pendingHistoryRangeSave = normalizedMinutes
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 22.dp),
+                        )
+                    }
 
                     V2Tab.Node -> V2NodePage(
                         backdrop = contentBackdrop,
@@ -1074,11 +1108,11 @@ internal fun V2GpuPage(
     onSelected: (Int) -> Unit,
     onRangeSelected: (Int) -> Unit,
     modifier: Modifier,
+    paused: Boolean,
+    onTogglePause: () -> Unit,
 ) {
     val selected = servers.getOrNull(selectedIndex)
-    var frozenHistory by remember(selected?.name, rangeMinutes) { mutableStateOf<List<GpuHistorySeries>?>(null) }
-    val chartHistory = frozenHistory ?: history
-    val chartEnd = remember(chartHistory) { System.currentTimeMillis() / 1000.0 }
+    val chartEnd = remember(history) { System.currentTimeMillis() / 1000.0 }
     V2ServerContent(backdrop, servers, selectedIndex, onSelected, modifier) {
             if (selected == null) {
                 V2GlassSurface(backdrop, Modifier.fillMaxWidth().height(300.dp)) { V2EmptyState("没有可显示的服务器") }
@@ -1106,9 +1140,7 @@ internal fun V2GpuPage(
                   Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("历史范围", color = V2Muted, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
-                    V2ActionButton(if (frozenHistory == null) "暂停曲线" else "继续实时", Icons.Rounded.Refresh, false) {
-                        frozenHistory = if (frozenHistory == null) history else null
-                    }
+                    V2ActionButton(if (paused) "继续实时" else "暂停曲线", Icons.Rounded.Refresh, false, onTogglePause)
                 }
                     V2SegmentedSlider(
                         backdrop = backdrop,
@@ -1120,9 +1152,9 @@ internal fun V2GpuPage(
                     )
                 }
                 V2GpuDeviceTable(backdrop, selected)
-                V2GpuLineChart(backdrop, chartHistory, rangeMinutes, Modifier.fillMaxWidth().height(286.dp), windowEndSeconds = chartEnd)
-                V2GpuLineChart(backdrop, chartHistory, rangeMinutes, Modifier.fillMaxWidth().height(250.dp), memory = true, windowEndSeconds = chartEnd)
-                V2GpuHeatmap(backdrop, chartHistory, Modifier.fillMaxWidth().height(255.dp))
+                V2GpuLineChart(backdrop, history, rangeMinutes, Modifier.fillMaxWidth().height(286.dp), windowEndSeconds = chartEnd)
+                V2GpuLineChart(backdrop, history, rangeMinutes, Modifier.fillMaxWidth().height(250.dp), memory = true, windowEndSeconds = chartEnd)
+                V2GpuHeatmap(backdrop, history, Modifier.fillMaxWidth().height(255.dp))
             }
     }
 }

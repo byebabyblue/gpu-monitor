@@ -1,5 +1,14 @@
 # Xerver
 
+## 1.3.2
+
+- 直接启动到托盘时，首次打开界面再创建主窗口。正常使用后，最小化或收进托盘会暂停界面轮询，恢复窗口时立即刷新。已开启的空闲提醒和后台采集继续运行。
+- 只有打开「显卡监控」且未暂停曲线时，才会读取历史。空闲节点没有新样本时跳过重复读取，24 小时曲线和热力图共用同一份数据。
+- 后端按需唤醒采集线程。手动网络检测、同一地址的检测结果、重连和退出可提前唤醒线程。历史快照复用已记录的数据点，按时间段增量压缩。
+- Windows 版从 32 MiB 的 JVM 初始堆启动，随界面和数据需要增长。已打开窗口后如需进一步释放窗口资源，可在设置中开启「托盘轻量化」并选择进入时间。
+
+详见[本地性能验证](../docs/releases/v1.3.2.md)。
+
 ## 1.3.1
 
 - 命令悬停显示完整内容和进程信息；任务表增加启动时间列（服务器时间），窄窗口可横向滚动。
@@ -83,9 +92,6 @@ The application and installer use `src/main/resources/app-icon.png` and
 `https://github.com/byebabyblue/gpu-monitor/releases` in Settings. The check
 only reads public GitHub release metadata; it does not upload local settings.
 
-This local build is `1.2.2`, based on 1.2.1 with the original interface.
-See the [build notes](../docs/releases/v1.2.2.md) for changes.
-
 Software update checks are manual. Settings keeps the “立即检查” button and
 the public latest-release fallback; no update interval is stored or scheduled.
 
@@ -167,6 +173,8 @@ intermediate build directory.
 Repeat with `-AutostartEnabled` to cover an existing enabled preference. Both
 cases use empty server lists, save an unrelated setting, verify the backend
 runtime is loaded from `_internal`, and compare startup entries before/after.
+Use `-StartMinimizedToTray -RequireChineseTray` on Windows to verify that the
+tray, backend and API stay alive without constructing a dashboard window.
 The test never enables/disables real startup entries or modifies antivirus
 settings. Run `python -m unittest discover -s tests -v` for the backend regression
 tests; startup toggling itself is tested with an in-memory registry.

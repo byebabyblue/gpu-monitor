@@ -110,8 +110,23 @@ class ApiIntegrationTest(unittest.TestCase):
                 else:
                     self.fail('Demo API did not become ready')
                 name = urllib.parse.quote(next(iter(servers)), safe='')
+                with opener.open(base + '/api/servers?view=idle', timeout=2) as response:
+                    idle = json.load(response)
+                self.assertEqual(set(servers), set(idle))
+                for node, sample in idle.items():
+                    self.assertNotIn('running_tasks', sample)
+                    self.assertNotIn('queued_tasks', sample)
+                    self.assertIsInstance(sample['queued_count'], int)
+                    self.assertEqual(len(servers[node]['gpus']), len(sample['gpus']))
+                    self.assertEqual({'index', 'util_percent', 'memory_used_mib', 'memory_total_mib'},
+                                     set(sample['gpus'][0]))
+                with opener.open(base + f'/api/servers/{name}/history?range_minutes=1440&include_daily=0') as response:
+                    series = json.load(response)['series'][0]
+                    self.assertNotIn('daily_points', series)
+                    self.assertTrue(series['points'])
                 with opener.open(base + f'/api/servers/{name}/history?range_minutes=60') as response:
                     data = json.load(response)
+                    self.assertTrue(data['series'][0]['daily_points'])
                     self.assertNotIn('Access-Control-Allow-Origin', response.headers)
                     self.assertIn('memory_percent', data['series'][0]['points'][0])
                 for method in ('GET', 'POST', 'DELETE'):

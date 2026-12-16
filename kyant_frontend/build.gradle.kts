@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "local.gpu.monitor"
-version = "1.3.1"
+version = "1.3.2"
 
 kotlin {
     jvmToolchain(21)
@@ -35,10 +35,13 @@ tasks.test {
 compose.desktop {
     application {
         mainClass = "MainKt"
+        // A tray-only launch needs very little heap. Let the JVM grow it for
+        // rendering on demand instead of committing a fraction of system RAM.
+        jvmArgs += listOf("-Xms32m")
         nativeDistributions {
             targetFormats(TargetFormat.Exe, TargetFormat.Msi)
             packageName = "Xerver"
-            packageVersion = "1.3.1"
+            packageVersion = "1.3.2"
             appResourcesRootDir.set(project.layout.projectDirectory.dir("appResources"))
             windows {
                 shortcut = true

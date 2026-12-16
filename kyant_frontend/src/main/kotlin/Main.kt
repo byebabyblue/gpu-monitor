@@ -65,6 +65,7 @@ import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -327,6 +328,10 @@ private fun NativeSystemTray(
     val latestOnUnavailable = rememberUpdatedState(onUnavailable)
     val trayIconState = remember { mutableStateOf<TrayIcon?>(null) }
 
+    // A custom AWT icon does not keep Compose's application scope alive by
+    // itself. Suspend without a timer until exitApplication disposes the tray.
+    LaunchedEffect(Unit) { awaitCancellation() }
+
     DisposableEffect(Unit) {
         val tray = SystemTray.getSystemTray()
         val image = TrayResources::class.java
@@ -422,7 +427,6 @@ private fun runMonitorApplication() {
     }
     val launchBounds = MonitorInstallation.launchWindowBounds()
     application {
-        val appIcon = painterResource("app-icon.png")
         val windowState = rememberWindowState(
             position = WindowPosition.Absolute(launchBounds.x.dp, launchBounds.y.dp),
             width = launchBounds.width.dp,
@@ -446,7 +450,9 @@ private fun runMonitorApplication() {
         var trayLightweightDelayMinutes by remember {
             mutableIntStateOf(DefaultTrayLightweightDelayMinutes)
         }
-        var lightweightModeActive by remember { mutableStateOf(false) }
+        // Cold tray startup has no window state to retain. The backend and
+        // application-scoped idle watcher live independently of the window.
+        var lightweightModeActive by remember { mutableStateOf(!windowVisible) }
         var lastFloatingBounds by remember {
             mutableStateOf(Rectangle(launchBounds.x, launchBounds.y, launchBounds.width, launchBounds.height))
         }
@@ -475,8 +481,9 @@ private fun runMonitorApplication() {
             trayLightweightEnabled,
             trayLightweightDelayMinutes,
         ) {
-            lightweightModeActive = false
-            if (!windowVisible && traySupported && trayLightweightEnabled) {
+            if (windowVisible) {
+                lightweightModeActive = false
+            } else if (traySupported && trayLightweightEnabled) {
                 delay(normalizeTrayLightweightDelayMinutes(trayLightweightDelayMinutes) * 60_000L)
                 lightweightModeActive = true
             }
@@ -496,7 +503,7 @@ private fun runMonitorApplication() {
                 },
                 onOpen = restoreWindow,
                 onExit = exitGpuMonitor,
-                onUnavailable = { windowVisible = true },
+                onUnavailable = restoreWindow,
             )
         }
 
@@ -505,7 +512,7 @@ private fun runMonitorApplication() {
                 onCloseRequest = { showCloseDialog = true },
                 title = "Xerver",
                 state = windowState,
-                icon = appIcon,
+                icon = painterResource("app-icon.png"),
                 visible = windowVisible,
             ) {
             LaunchedEffect(window) {
@@ -549,6 +556,7 @@ private fun runMonitorApplication() {
                 GpuMonitorDashboardV2(
                     updateController = updateController,
                     codexIdleWatch = codexIdleWatch,
+                    isDashboardVisible = { windowVisible && !windowState.isMinimized },
                     showCloseDialog = showCloseDialog,
                     onDismissCloseDialog = { showCloseDialog = false },
                     onTrayLightweightPolicyChanged = { enabled, delayMinutes ->

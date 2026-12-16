@@ -198,7 +198,7 @@ internal object MonitorClient {
         ?: DefaultApiPort
 
     fun fetchIdleSamples(port: Int): Result<List<IdleSample>> = runCatching {
-        readIdleSamples(request(port, "GET", "/api/servers").asJsonObject, java.time.Instant.now().epochSecond)
+        readIdleSamples(request(port, "GET", "/api/servers?view=idle").asJsonObject, java.time.Instant.now().epochSecond)
     }
 
     fun fetchServers(port: Int): Result<List<MonitorServer>> = runCatching {
@@ -212,7 +212,10 @@ internal object MonitorClient {
         val encoded = URLEncoder.encode(serverName, StandardCharsets.UTF_8)
             .replace("+", "%20")
         val range = normalizeGpuHistoryRangeMinutes(rangeMinutes)
-        val root = request(port, "GET", "/api/servers/$encoded/history?range_minutes=$range").asJsonObject
+        // The heatmap already falls back to points. A full day does not need
+        // another copy of the same series in JSON or in the UI heap.
+        val daily = if (range == DefaultGpuHistoryRangeMinutes) "&include_daily=0" else ""
+        val root = request(port, "GET", "/api/servers/$encoded/history?range_minutes=$range$daily").asJsonObject
         root.arrayValue("series").map { element ->
             val series = element.asJsonObject
             GpuHistorySeries(
@@ -226,7 +229,7 @@ internal object MonitorClient {
                         memoryPercent = point.value("memory_percent")?.asDouble,
                     )
                 },
-                dailyPoints = series.arrayValue("daily_points").map { element ->
+                dailyPoints = if (range == DefaultGpuHistoryRangeMinutes) emptyList() else series.arrayValue("daily_points").map { element ->
                     val point = element.asJsonObject
                     HistoryPoint(point.doubleValue("timestamp"), point.doubleValue("value"))
                 },

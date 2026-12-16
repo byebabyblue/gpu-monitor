@@ -5,6 +5,7 @@ param(
     [ValidateRange(10, 120)][int]$TimeoutSeconds = 45,
     [ValidateRange(3, 60)][int]$StabilitySeconds = 10,
     [switch]$AutostartEnabled,
+    [switch]$StartMinimizedToTray,
     [switch]$RequireChineseTray,
     [switch]$KeepRunning
 )
@@ -43,7 +44,7 @@ $port = $portProbe.LocalEndpoint.Port
 $portProbe.Stop()
 $fixture = @{
     settings = @{ api_port = $port }
-    ui = @{ autostart = [bool]$AutostartEnabled; start_minimized_to_tray = $false }
+    ui = @{ autostart = [bool]$AutostartEnabled; start_minimized_to_tray = [bool]$StartMinimizedToTray }
     servers = @()
 } | ConvertTo-Json -Depth 5
 [IO.File]::WriteAllText($config, $fixture, [Text.UTF8Encoding]::new($false))
@@ -74,7 +75,12 @@ try {
             $response = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/config" -NoProxy -TimeoutSec 2
             $servers = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/servers" -NoProxy -TimeoutSec 2
             $log = if (Test-Path -LiteralPath $frontendLog) { Get-Content -LiteralPath $frontendLog -Raw } else { '' }
-            if ($response.settings.api_port -eq $port -and $log.Contains('后端配置读取成功') -and $log.Contains('主界面已就绪')) {
+            $frontendReady = if ($StartMinimizedToTray) {
+                $log.Contains('托盘菜单已初始化')
+            } else {
+                $log.Contains('后端配置读取成功') -and $log.Contains('主界面已就绪')
+            }
+            if ($response.settings.api_port -eq $port -and $frontendReady) {
                 $ready = $true
                 break
             }
@@ -116,6 +122,9 @@ try {
     if ($process.HasExited) { throw "Frontend exited after becoming ready: $($process.ExitCode)" }
     $null = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/config" -NoProxy -TimeoutSec 2
     $log = Get-Content -LiteralPath $frontendLog -Raw
+    if ($StartMinimizedToTray -and $log.Contains('主窗口已创建')) {
+        throw 'Tray-only startup unexpectedly constructed a dashboard window'
+    }
     if ($log -match '前端启动或运行失败|未捕获异常') { throw "Frontend reported a fatal exception: $frontendLog" }
     $tray = [regex]::Match($log, '托盘菜单已初始化 renderer=Swing font=([^\r\n]+) chinese=(true|false)')
     if ($RequireChineseTray -and (-not $tray.Success -or $tray.Groups[2].Value -ne 'true')) {
@@ -154,6 +163,7 @@ try {
         BackendSHA256 = (Get-FileHash -LiteralPath $backend -Algorithm SHA256).Hash
         BackendRuntimeDirectory = $expectedRuntime
         AutostartPreference = [bool]$AutostartEnabled
+        StartedInTray = [bool]$StartMinimizedToTray
         StartupEntriesUnchanged = $true
         StabilitySeconds = $StabilitySeconds
         TrayFont = if ($tray.Success) { $tray.Groups[1].Value } else { $null }

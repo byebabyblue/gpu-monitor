@@ -75,7 +75,7 @@ class VisualSmokeTest {
                                         }
                                     }
                                 }
-                                else if (page == "gpu") V2GpuPage(backdrop, serverSamples, 0, showcaseHistory().take(2), 1440, {}, {}, Modifier.fillMaxSize().padding(24.dp))
+                                else if (page == "gpu") V2GpuPage(backdrop, serverSamples, 0, showcaseHistory().take(2), 1440, {}, {}, Modifier.fillMaxSize().padding(24.dp), false, {})
                                 else if (page == "tasks") Column(Modifier.fillMaxSize().padding(24.dp)) {
                                     V2TaskTable(backdrop, "运行中", listOf(MonitorTask(pid = "4194303", user = "root", cpuPercent = 8.5, memoryPercent = 2.0, note = "", command = "python train.py --config configs/experiment.yaml --output /data/experiment", startedAt = "2026-12-02 10:20:30", elapsed = "200-23:59:59", state = "R", gpu = "●")), false, {})
                                 }

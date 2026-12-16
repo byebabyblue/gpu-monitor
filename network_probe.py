@@ -16,6 +16,7 @@ class NetworkProbeCache:
     def __init__(self):
         self._lock = threading.Lock()
         self._entries = {}
+        self._listeners = {}
         self._endpoint_locks = {}
         self._host_locks = {}
         self._host_last = {}
@@ -51,9 +52,24 @@ class NetworkProbeCache:
         key = hashlib.sha256(("address-v1:" + host).encode()).hexdigest()
         return key, host
 
-    def cached(self, key):
+    def subscribe(self, key, event):
         with self._lock:
-            return copy.deepcopy(self._entries.get(key, ([], None, '')))
+            self._listeners.setdefault(key, set()).add(event)
+
+    def unsubscribe(self, key, event):
+        with self._lock:
+            listeners = self._listeners.get(key)
+            if listeners:
+                listeners.discard(event)
+                if not listeners:
+                    del self._listeners[key]
+
+    def cached(self, key, newer_than=None):
+        with self._lock:
+            result = self._entries.get(key)
+            if not result or (newer_than is not None and result[1] <= newer_than):
+                return ([], None, '')
+            return copy.deepcopy(result)
 
     def run(self, key, host, interval_seconds, requested_at, force, stopped, operation):
         with self._lock:
@@ -79,6 +95,9 @@ class NetworkProbeCache:
                 return result
             with self._lock:
                 self._entries[key] = copy.deepcopy(result)
+                # Alias nodes can be sleeping for up to an hour between GPU polls.
+                for event in self._listeners.get(key, ()):
+                    event.set()
                 if self._path:
                     try:
                         self._path.parent.mkdir(parents=True, exist_ok=True)

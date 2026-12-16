@@ -61,7 +61,12 @@ internal fun readIdleSamples(root: JsonObject, now: Long): List<IdleSample> {
                 .atZone(ZoneId.systemDefault()).toEpochSecond()
         }.getOrNull() ?: return@flatMap emptyList()
         if (now - stamp !in -5L..120L) return@flatMap emptyList()
-        val queued = obj.get("queued_tasks")?.takeIf { it.isJsonArray }?.asJsonArray?.size() ?: return@flatMap emptyList()
+        // Older backends ignore ?view=idle and send the full task list.
+        val queued = if (obj.has("queued_count")) {
+            obj.num("queued_count")?.takeIf { it == it.toInt().toDouble() }?.toInt()
+        } else {
+            obj.get("queued_tasks")?.takeIf { it.isJsonArray }?.asJsonArray?.size()
+        } ?: return@flatMap emptyList()
         val gpus = obj.get("gpus")?.takeIf { it.isJsonArray }?.asJsonArray ?: return@flatMap emptyList()
         gpus.mapNotNull { gpu ->
             val g = gpu.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
