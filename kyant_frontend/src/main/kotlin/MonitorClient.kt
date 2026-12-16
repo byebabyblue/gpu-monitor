@@ -388,7 +388,7 @@ internal object MonitorClient {
     ): JsonElement {
         val connection = URI.create("http://127.0.0.1:$port$path")
             .toURL()
-            .openConnection() as HttpURLConnection
+            .openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection
         connection.connectTimeout = 1800
         connection.readTimeout = 5000
         connection.requestMethod = method

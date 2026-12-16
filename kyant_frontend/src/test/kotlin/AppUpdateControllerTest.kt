@@ -16,6 +16,28 @@ import kotlin.test.assertTrue
 
 class AppUpdateControllerTest {
     @Test
+    fun failedCheckShowsOnlySafeDetailsAndClearsOldRelease() = runBlocking {
+        val directory = Files.createTempDirectory("xerver-failed-check").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            var failure: Exception = UpdateCheckFailure("GitHub 接口请求受限，发布页连接超时")
+            val controller = AppUpdateController(scope, directory.resolve("config.json"), { Result.failure(failure) })
+            controller.release = UpdateChecker.releaseFromLatestLocation("$GpuMonitorReleasesUrl/tag/v99.0.0")
+            controller.check(true)
+            withTimeout(5000) { while (controller.busy) delay(10) }
+            assertEquals(null, controller.release)
+            assertEquals("检查失败 · GitHub 接口请求受限，发布页连接超时", controller.message)
+            failure = IllegalStateException("private network details")
+            controller.check(true)
+            withTimeout(5000) { while (controller.busy) delay(10) }
+            assertEquals("检查失败 · 请检查网络后重试", controller.message)
+        } finally {
+            scope.cancel()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun manualChecksShareOneRequestAndNeverScheduleOnStartup() = runBlocking {
         val directory = Files.createTempDirectory("xerver-application-update").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Settings
@@ -2421,6 +2422,15 @@ internal fun V2SettingsPage(
                     },
                     fontSize = 14.sp,
                 )
+                if (updateMessage.startsWith("检查失败")) {
+                    var openFailed by remember(updateMessage) { mutableStateOf(false) }
+                    V2ActionButton("打开发布页", Icons.AutoMirrored.Rounded.OpenInNew, updateBusy) {
+                        openFailed = UpdateChecker.openInBrowser("$GpuMonitorReleasesUrl/latest").isFailure
+                    }
+                    if (openFailed) {
+                        Text("请用浏览器访问 $GpuMonitorReleasesUrl/latest", color = V2Muted, fontSize = 14.sp)
+                    }
+                }
             }
         }
 

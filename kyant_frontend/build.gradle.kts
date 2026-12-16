@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "local.gpu.monitor"
-version = "1.3.2"
+version = "1.3.3"
 
 kotlin {
     jvmToolchain(21)
@@ -30,6 +30,7 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    systemProperty("java.net.useSystemProxies", "true")
 }
 
 compose.desktop {
@@ -37,11 +38,13 @@ compose.desktop {
         mainClass = "MainKt"
         // A tray-only launch needs very little heap. Let the JVM grow it for
         // rendering on demand instead of committing a fraction of system RAM.
-        jvmArgs += listOf("-Xms32m")
+        // The JDK reads this property only at JVM startup. The updater chooses
+        // the route per request and local backend requests always stay direct.
+        jvmArgs += listOf("-Xms32m", "-Djava.net.useSystemProxies=true")
         nativeDistributions {
             targetFormats(TargetFormat.Exe, TargetFormat.Msi)
             packageName = "Xerver"
-            packageVersion = "1.3.2"
+            packageVersion = project.version.toString()
             appResourcesRootDir.set(project.layout.projectDirectory.dir("appResources"))
             windows {
                 shortcut = true

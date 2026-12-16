@@ -139,7 +139,7 @@ private object MonitorApi {
     fun fetchServers(port: Int): Result<List<ServerSnapshot>> = runCatching {
         val connection = URI.create("http://127.0.0.1:$port/api/servers")
             .toURL()
-            .openConnection() as HttpURLConnection
+            .openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection
         connection.connectTimeout = 1200
         connection.readTimeout = 1800
         connection.requestMethod = "GET"

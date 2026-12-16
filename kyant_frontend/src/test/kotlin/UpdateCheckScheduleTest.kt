@@ -7,23 +7,6 @@ import kotlin.test.assertFailsWith
 
 class UpdateCheckScheduleTest {
     @Test
-    fun realPublicReleaseFallbackWhenRequested() {
-        if (System.getenv("XERVER_LIVE_UPDATE_CHECK") != "1") return
-        val host = System.getProperty("https.proxyHost")
-        val port = System.getProperty("https.proxyPort")
-        try {
-            System.setProperty("https.proxyHost", "127.0.0.1")
-            System.setProperty("https.proxyPort", "7890")
-            val release = UpdateChecker.fetchLatestRedirect()
-            assertTrue(release.tagName.matches(Regex("""v?\d+\.\d+\.\d+""")))
-            assertTrue(release.pageUrl.startsWith("$GpuMonitorReleasesUrl/tag/"))
-        } finally {
-            if (host == null) System.clearProperty("https.proxyHost") else System.setProperty("https.proxyHost", host)
-            if (port == null) System.clearProperty("https.proxyPort") else System.setProperty("https.proxyPort", port)
-        }
-    }
-
-    @Test
     fun manualCheckTimesPersistAcrossRestarts() {
         val directory = Files.createTempDirectory("xerver-update-state").toFile()
         try {
@@ -33,16 +16,6 @@ class UpdateCheckScheduleTest {
             state.recordAttempt(10000L).getOrThrow()
             assertEquals(10000L, UpdateCheckSchedule(file).lastAttemptMillis())
         } finally { directory.deleteRecursively() }
-    }
-
-    @Test
-    fun onlyFailedPrimaryRequestsUseThePublicPageFallbackOnce() {
-        var calls = 0
-        val release = UpdateChecker.releaseFromLatestLocation("$GpuMonitorReleasesUrl/tag/v99.0.0")
-        val result = UpdateChecker.fetchLatestUsing({ calls++; error("HTTP 403") }, { calls++; release })
-        assertEquals(release, result.getOrThrow())
-        assertEquals(2, calls)
-        UpdateChecker.fetchLatestUsing({ release }, { error("fallback should not run") }).getOrThrow()
     }
 
     @Test

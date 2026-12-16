@@ -1,14 +1,14 @@
 import com.google.gson.JsonParser
 import java.awt.Desktop
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URI
 
-internal const val GpuMonitorVersion = "1.3.2"
+internal const val GpuMonitorVersion = "1.3.3"
 internal const val GpuMonitorRepositoryUrl = "https://github.com/byebabyblue/gpu-monitor"
 internal const val GpuMonitorReleasesUrl = "$GpuMonitorRepositoryUrl/releases"
 
-private const val LatestReleaseApiUrl =
-    "https://api.github.com/repos/byebabyblue/gpu-monitor/releases/latest"
+private val StableTag = Regex("""[vV]?\d+(?:\.\d+){1,3}""")
 
 internal data class GpuMonitorRelease(
     val tagName: String,
@@ -20,87 +20,72 @@ internal data class GpuMonitorRelease(
 )
 
 internal object UpdateChecker {
-    fun fetchLatest(): Result<GpuMonitorRelease> = fetchLatestUsing(::fetchLatestApi, ::fetchLatestRedirect)
+    private val lookup = UpdateLookup(::request)
 
-    internal fun fetchLatestUsing(primary: () -> GpuMonitorRelease, fallback: () -> GpuMonitorRelease): Result<GpuMonitorRelease> =
-        runCatching(primary).recoverCatching { fallback() }
+    fun fetchLatest(): Result<GpuMonitorRelease> = lookup.fetch()
 
-    internal fun fetchLatestRedirect(): GpuMonitorRelease {
-        val connection = URI.create("$GpuMonitorReleasesUrl/latest").toURL().openConnection() as HttpURLConnection
+    internal fun request(source: UpdateSource, route: Proxy): GpuMonitorRelease {
+        val connection = source.uri.toURL().openConnection(route) as HttpURLConnection
         try {
-            connection.requestMethod = "HEAD"
             connection.instanceFollowRedirects = false
-            connection.connectTimeout = 7_000
-            connection.readTimeout = 7_000
+            connection.connectTimeout = 4_000
+            connection.readTimeout = 4_000
             connection.setRequestProperty("User-Agent", "Xerver/$GpuMonitorVersion")
-            check(connection.responseCode in listOf(301, 302, 303, 307, 308)) { "更新服务暂不可用，请稍后重试" }
-            return releaseFromLatestLocation(connection.getHeaderField("Location").orEmpty())
-        } finally { connection.disconnect() }
-    }
-
-    internal fun releaseFromLatestLocation(location: String): GpuMonitorRelease {
-        val uri = URI.create("$GpuMonitorReleasesUrl/latest").resolve(location)
-        val prefix = "/byebabyblue/gpu-monitor/releases/tag/"
-        require(uri.scheme == "https" && uri.host == "github.com" && uri.userInfo == null &&
-            uri.port == -1 && uri.query == null && uri.fragment == null && uri.path.startsWith(prefix)) {
-            "更新服务返回了无效地址"
-        }
-        val tag = uri.path.removePrefix(prefix)
-        require(Regex("""[vV]?\d+(?:\.\d+){1,3}""").matches(tag)) { "更新服务返回了无效版本" }
-        return GpuMonitorRelease(tag, "Xerver $tag", uri.toString(), null,
-            "更新内容请查看发布页面。", compareVersions(tag, GpuMonitorVersion) > 0)
-    }
-
-    private fun fetchLatestApi(): GpuMonitorRelease {
-        val connection = URI.create(LatestReleaseApiUrl).toURL().openConnection() as HttpURLConnection
-        try {
-            connection.requestMethod = "GET"
-            connection.connectTimeout = 7_000
-            connection.readTimeout = 7_000
-            connection.setRequestProperty("Accept", "application/vnd.github+json")
-            connection.setRequestProperty("User-Agent", "Xerver/$GpuMonitorVersion")
-
-            val status = connection.responseCode
-            val response = (if (status in 200..299) connection.inputStream else connection.errorStream)
-                ?.bufferedReader(Charsets.UTF_8)
-                ?.use { it.readText() }
-                .orEmpty()
-            if (status !in 200..299) {
-                val message = if (status == 404) "仓库还没有已发布的 Release" else "GitHub 返回 HTTP $status"
-                error(message)
+            if (source == UpdateSource.API) {
+                connection.setRequestProperty("Accept", "application/vnd.github+json")
+            } else {
+                connection.requestMethod = "HEAD"
             }
 
-            val json = JsonParser.parseString(response).asJsonObject
-            val tagName = json.get("tag_name")?.asString?.trim().orEmpty()
-            require(tagName.isNotBlank()) { "最新 Release 没有版本号" }
-            val pageUrl = json.get("html_url")?.asString?.trim().orEmpty()
-                .ifBlank { "$GpuMonitorReleasesUrl/latest" }
-            val displayName = json.get("name")?.asString?.trim().orEmpty().ifBlank { tagName }
-            val notes = plainTextReleaseNotes(
-                json.get("body")?.takeUnless { it.isJsonNull }?.asString.orEmpty(),
-            )
-            val installerUrl = json.getAsJsonArray("assets")
-                ?.asSequence()
-                ?.mapNotNull { element -> element.takeIf { it.isJsonObject }?.asJsonObject }
-                ?.firstOrNull { asset ->
-                    asset.get("name")?.asString?.lowercase()?.endsWith(".exe") == true
-                }
-                ?.get("browser_download_url")
-                ?.asString
-                ?.trim()
-                ?.takeIf(String::isNotBlank)
-
-            return GpuMonitorRelease(
-                tagName = tagName,
-                displayName = displayName,
-                pageUrl = pageUrl,
-                installerUrl = installerUrl,
-                notes = notes,
-                updateAvailable = compareVersions(tagName, GpuMonitorVersion) > 0,
+            val status = connection.responseCode
+            if (source == UpdateSource.PAGE && status in listOf(301, 302, 303, 307, 308)) {
+                return releaseFromLatestLocation(connection.getHeaderField("Location").orEmpty())
+            }
+            if (source == UpdateSource.API && status == 200) {
+                val response = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                return releaseFromApi(response)
+            }
+            throw UpdateHttpError(
+                status,
+                connection.getHeaderField("X-RateLimit-Remaining"),
+                connection.getHeaderField("X-RateLimit-Reset"),
+                connection.getHeaderField("Retry-After"),
             )
         } finally {
             connection.disconnect()
         }
+    }
+
+    internal fun releaseFromLatestLocation(location: String): GpuMonitorRelease {
+        val uri = UpdateSource.PAGE.uri.resolve(location)
+        val prefix = "/byebabyblue/gpu-monitor/releases/tag/"
+        require(uri.scheme == "https" && uri.host == "github.com" && uri.userInfo == null &&
+            uri.port == -1 && uri.query == null && uri.fragment == null && uri.rawPath.startsWith(prefix)) {
+            "更新服务返回了无效地址"
+        }
+        val tag = uri.rawPath.removePrefix(prefix)
+        require(StableTag.matches(tag)) { "更新服务返回了无效版本" }
+        return GpuMonitorRelease(tag, "Xerver $tag", uri.toString(), null,
+            "更新内容请查看发布页面。", compareVersions(tag, GpuMonitorVersion) > 0)
+    }
+
+    internal fun releaseFromApi(response: String): GpuMonitorRelease {
+        val json = JsonParser.parseString(response).asJsonObject
+        val tag = json.get("tag_name")?.asString?.trim().orEmpty()
+        require(StableTag.matches(tag)) { "更新服务返回了无效版本" }
+        val displayName = json.get("name")?.takeUnless { it.isJsonNull }?.asString?.trim().orEmpty().ifBlank { tag }
+        val notes = plainTextReleaseNotes(json.get("body")?.takeUnless { it.isJsonNull }?.asString.orEmpty())
+        val installerUrl = json.getAsJsonArray("assets")
+            ?.asSequence()
+            ?.filter { it.isJsonObject }
+            ?.mapNotNull { it.asJsonObject.get("browser_download_url")?.takeIf { url -> url.isJsonPrimitive }?.asString }
+            ?.firstOrNull { url ->
+                val prefix = "$GpuMonitorReleasesUrl/download/$tag/"
+                url.startsWith(prefix) && Regex("""(?i)[a-z0-9_.-]+\.exe""").matches(url.removePrefix(prefix))
+            }
+
+        return GpuMonitorRelease(tag, displayName, "$GpuMonitorReleasesUrl/tag/$tag", installerUrl,
+            notes, compareVersions(tag, GpuMonitorVersion) > 0)
     }
 
     fun openInBrowser(url: String): Result<Unit> = runCatching {

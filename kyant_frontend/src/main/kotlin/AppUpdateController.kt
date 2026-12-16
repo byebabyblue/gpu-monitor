@@ -40,7 +40,10 @@ internal class AppUpdateController(
                     if (manual) release = latest
                     message = if (latest.updateAvailable) "发现新版 ${latest.tagName}"
                         else "当前已是最新版 · v$GpuMonitorVersion"
-                }.onFailure { message = "检查失败，请稍后重试" }
+                }.onFailure { error ->
+                    val reason = (error as? UpdateCheckFailure)?.message ?: "请检查网络后重试"
+                    message = "检查失败 · $reason"
+                }
             } finally {
                 busy = false
                 inFlight.set(false)
